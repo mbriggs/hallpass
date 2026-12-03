@@ -52,6 +52,9 @@ func TestGraphQLRefusesEscapes(t *testing.T) {
 		"parent repo's issues":    gql(`{repository(owner:"acme",name:"widgets"){issue(number:1){parent{repository{issues(first:1){nodes{title}}}}}}}`, nil),
 		"parent repo's readme":    gql(`{repository(owner:"acme",name:"widgets"){issue(number:1){parent{repository{object(expression:"HEAD:README"){id}}}}}}`, nil),
 		"parent body":             gql(`{repository(owner:"acme",name:"widgets"){issue(number:1){parent{body}}}}`, nil),
+		"create issue project":    gql(`mutation{createIssue(input:{repositoryId:"R",title:"t",projectIds:["P"]}){clientMutationId}}`, nil),
+		"create issue project v2": gql(`mutation{createIssue(input:{repositoryId:"R",title:"t",projectV2Ids:["PVT"]}){clientMutationId}}`, nil),
+		"clear projects on edit":  gql(`mutation{updateIssue(input:{id:"X",projectIds:[]}){clientMutationId}}`, nil),
 	}
 	for name, body := range cases {
 		if g, err := ClassifyGraphQL(body, nil); err == nil {
@@ -113,6 +116,9 @@ func TestGraphQLOps(t *testing.T) {
 		{"request changes", gql(`mutation{addPullRequestReview(input:{pullRequestId:"X",event:REQUEST_CHANGES}){clientMutationId}}`, nil), []op.Op{op.ReviewComment, op.ReviewVerdict}},
 		{"submit approve", gql(`mutation{submitPullRequestReview(input:{pullRequestReviewId:"X",event:APPROVE}){clientMutationId}}`, nil), []op.Op{op.ReviewComment, op.ReviewVerdict}},
 		{"labels on create", gql(`mutation{createIssue(input:{repositoryId:"R",title:"t",labelIds:["L"]}){clientMutationId}}`, nil), []op.Op{op.IssueCreate, op.Labels}},
+		{"labels on create with empty metadata lists", gql(`mutation($i:CreateIssueInput!){createIssue(input:$i){issue{id url}}}`, map[string]any{"i": map[string]any{"repositoryId": "R", "title": "t", "body": "b", "labelIds": []any{"L"}, "projectIds": []any{}, "projectV2Ids": nil, "assigneeIds": []any{}}}), []op.Op{op.IssueCreate, op.Labels}},
+		{"create with empty label and project lists", gql(`mutation{createIssue(input:{repositoryId:"R",title:"t",labelIds:[],projectIds:[]}){clientMutationId}}`, nil), []op.Op{op.IssueCreate}},
+		{"clear labels on update still needs labels", gql(`mutation{updateIssue(input:{id:"X",labelIds:[]}){clientMutationId}}`, nil), []op.Op{op.IssueEdit, op.Labels}},
 		{"assign on edit", gql(`mutation{updatePullRequest(input:{pullRequestId:"X",assigneeIds:["U"]}){clientMutationId}}`, nil), []op.Op{op.PREdit, op.Assign}},
 		{"assign and label on edit", gql(`mutation{updateIssue(input:{id:"X",assigneeIds:["U"],labelIds:["L"]}){clientMutationId}}`, nil), []op.Op{op.IssueEdit, op.Assign, op.Labels}},
 		{"auto-merge", gql(`mutation{enablePullRequestAutoMerge(input:{pullRequestId:"X",mergeMethod:SQUASH}){clientMutationId}}`, nil), []op.Op{op.PRMerge}},

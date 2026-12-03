@@ -306,7 +306,10 @@ func (w *walker) mutationRoot(set ast.SelectionSet) error {
 		if m.op != "" {
 			ops = append(ops, m.op)
 		}
-		for k := range input {
+		for k, v := range input {
+			if slices.Contains(m.emptyFields, k) && isEmptyList(v) {
+				continue
+			}
 			if o, ok := m.opFields[k]; ok {
 				ops = append(ops, o)
 				continue
@@ -773,9 +776,25 @@ type mutation struct {
 	fields []string
 	// opFields are input fields that also need an operation of their own.
 	opFields map[string]op.Op
-	binds    []bind
+	// emptyFields are list fields that are no-ops when nil or empty. Only safe
+	// on create mutations: on updates, an empty list clears existing values.
+	emptyFields []string
+	binds       []bind
 	// check refuses an input, or names an operation it also needs.
 	check func(input map[string]any) (op.Op, error)
+}
+
+func isEmptyList(v any) bool {
+	switch s := v.(type) {
+	case nil:
+		return true
+	case []any:
+		return len(s) == 0
+	case []string:
+		return len(s) == 0
+	default:
+		return false
+	}
 }
 
 var (
@@ -814,19 +833,25 @@ var mutations = map[string]mutation{
 			return "", nil
 		},
 	},
-	"updatePullRequest":              {op: op.PREdit, fields: []string{"pullRequestId", "title", "body", "state", "baseRefName", "maintainerCanModify"}, opFields: assignLabel, binds: []bind{{"pullRequestId", pr, true}}},
-	"closePullRequest":               {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"reopenPullRequest":              {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"markPullRequestReadyForReview":  {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"convertPullRequestToDraft":      {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"requestReviews":                 {op: op.PRReviewers, fields: []string{"pullRequestId", "userIds", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"requestReviewsByLogin":          {op: op.PRReviewers, fields: []string{"pullRequestId", "userLogins", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"addPullRequestReview":           {op: op.ReviewComment, fields: []string{"pullRequestId", "body", "event", "commitOID", "threads"}, binds: []bind{{"pullRequestId", pr, false}}, check: reviewVerdict},
-	"submitPullRequestReview":        {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "event"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}, check: reviewVerdict},
-	"addPullRequestReviewThread":     {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "path", "line", "side", "startLine", "startSide", "subjectType"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}},
-	"addComment":                     {op: op.Comment, fields: []string{"subjectId", "body"}, binds: []bind{{"subjectId", issueOr, false}}},
-	"updateIssueComment":             {op: op.Comment, fields: []string{"id", "body"}, binds: []bind{{"id", []string{"IssueComment"}, true}}},
-	"createIssue":                    {op: op.IssueCreate, fields: []string{"repositoryId", "title", "body"}, opFields: assignLabel, binds: []bind{{"repositoryId", repoType, false}}},
+	"updatePullRequest":             {op: op.PREdit, fields: []string{"pullRequestId", "title", "body", "state", "baseRefName", "maintainerCanModify"}, opFields: assignLabel, binds: []bind{{"pullRequestId", pr, true}}},
+	"closePullRequest":              {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"reopenPullRequest":             {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"markPullRequestReadyForReview": {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"convertPullRequestToDraft":     {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"requestReviews":                {op: op.PRReviewers, fields: []string{"pullRequestId", "userIds", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"requestReviewsByLogin":         {op: op.PRReviewers, fields: []string{"pullRequestId", "userLogins", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
+	"addPullRequestReview":          {op: op.ReviewComment, fields: []string{"pullRequestId", "body", "event", "commitOID", "threads"}, binds: []bind{{"pullRequestId", pr, false}}, check: reviewVerdict},
+	"submitPullRequestReview":       {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "event"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}, check: reviewVerdict},
+	"addPullRequestReviewThread":    {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "path", "line", "side", "startLine", "startSide", "subjectType"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}},
+	"addComment":                    {op: op.Comment, fields: []string{"subjectId", "body"}, binds: []bind{{"subjectId", issueOr, false}}},
+	"updateIssueComment":            {op: op.Comment, fields: []string{"id", "body"}, binds: []bind{{"id", []string{"IssueComment"}, true}}},
+	"createIssue": {
+		op:          op.IssueCreate,
+		fields:      []string{"repositoryId", "title", "body"},
+		opFields:    assignLabel,
+		emptyFields: []string{"projectIds", "projectV2Ids", "assigneeIds", "labelIds"},
+		binds:       []bind{{"repositoryId", repoType, false}},
+	},
 	"updateIssue":                    {op: op.IssueEdit, fields: []string{"id", "title", "body", "state"}, opFields: assignLabel, binds: []bind{{"id", issue, true}}},
 	"closeIssue":                     {op: op.IssueEdit, fields: []string{"issueId", "stateReason"}, binds: []bind{{"issueId", issue, true}}},
 	"reopenIssue":                    {op: op.IssueEdit, fields: []string{"issueId"}, binds: []bind{{"issueId", issue, true}}},

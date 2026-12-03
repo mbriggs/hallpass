@@ -50,7 +50,7 @@ func TestTablesMatchSchema(t *testing.T) {
 			continue
 		}
 		in := s.Types[arg.Type.Name()]
-		names := slices.Concat(m.fields, slices.Collect(maps.Keys(m.opFields)))
+		names := slices.Concat(m.fields, m.emptyFields, slices.Collect(maps.Keys(m.opFields)))
 		for _, b := range m.binds {
 			names = append(names, b.field)
 			for _, typ := range b.types {
