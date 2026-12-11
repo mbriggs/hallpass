@@ -130,7 +130,7 @@ func ClassifyGraphQL(body []byte, g *Grants) (*GraphQL, error) {
 		return nil, errorf("GraphQL variables: %v", verr)
 	}
 
-	w := &walker{schema: s, vars: vars, g: &GraphQL{}, grants: g}
+	w := &walker{schema: s, op: op, vars: vars, g: &GraphQL{}, grants: g}
 	switch op.Operation {
 	case ast.Query:
 		err = w.queryRoot(op.SelectionSet)
@@ -167,11 +167,13 @@ const (
 )
 
 type walker struct {
-	schema *ast.Schema
-	vars   map[string]any
-	g      *GraphQL
-	grants *Grants
-	fields int
+	schema  *ast.Schema
+	op      *ast.OperationDefinition
+	vars    map[string]any
+	varUses map[string]int
+	g       *GraphQL
+	grants  *Grants
+	fields  int
 }
 
 const (
@@ -242,31 +244,117 @@ func (w *walker) queryRoot(set ast.SelectionSet) error {
 }
 
 // asIssueSearch rewrites an ISSUE_ADVANCED search, which gh sends for
-// pr list --search, into the ISSUE search SearchRepo knows how to confine.
-// A rewritten variable would change what an earlier root field was checked
-// with, so the search must be the first one.
+// pr list --search and issue list --label/--search, into the ISSUE search
+// SearchRepo knows how to confine. Rewriting a variable changes it for every
+// place the query reads it, so a variable rewritten here must appear nowhere
+// else in the operation.
 func (w *walker) asIssueSearch(f *ast.Field, q string) (string, error) {
-	if len(w.g.Fields) != 1 {
-		return "", errorf("hallpass allows an ISSUE_ADVANCED search only as the first field of a query")
-	}
 	q, err := plainIssueQuery(q)
 	if err != nil {
 		return "", err
 	}
-	w.setArg(f, "query", q)
-	w.setArg(f, "type", "ISSUE")
+	if err := w.setArg(f, "query", q); err != nil {
+		return "", err
+	}
+	if err := w.setArg(f, "type", "ISSUE"); err != nil {
+		return "", err
+	}
 	return q, nil
 }
 
 // setArg replaces a string or enum argument's value, in the variable when
 // the argument is one.
-func (w *walker) setArg(f *ast.Field, name, value string) {
+func (w *walker) setArg(f *ast.Field, name, value string) error {
 	a := f.Arguments.ForName(name)
 	if a.Value.Kind == ast.Variable {
+		uses, err := w.countVarUses()
+		if err != nil {
+			return err
+		}
+		if uses[a.Value.Raw] != 1 {
+			return errorf("hallpass can't rewrite $%s for an ISSUE_ADVANCED search because it is used more than once", a.Value.Raw)
+		}
 		w.vars[a.Value.Raw] = value
-		return
+		return nil
 	}
 	a.Value.Raw = value
+	return nil
+}
+
+// countVarUses counts how many times each variable is referenced in w.op,
+// following fragment spreads, arguments, directives, lists, and input objects.
+func (w *walker) countVarUses() (map[string]int, error) {
+	if w.varUses != nil {
+		return w.varUses, nil
+	}
+	uses := map[string]int{}
+	fields := 0
+	var countVal func(*ast.Value)
+	countVal = func(v *ast.Value) {
+		if v == nil {
+			return
+		}
+		if v.Kind == ast.Variable {
+			uses[v.Raw]++
+			return
+		}
+		for _, c := range v.Children {
+			countVal(c.Value)
+		}
+	}
+	countArgs := func(args ast.ArgumentList) {
+		for _, a := range args {
+			countVal(a.Value)
+		}
+	}
+	countDirs := func(dirs ast.DirectiveList) {
+		for _, d := range dirs {
+			countArgs(d.Arguments)
+		}
+	}
+	var walk func(ast.SelectionSet, int) error
+	walk = func(set ast.SelectionSet, depth int) error {
+		if depth > maxDepth {
+			return errorf("GraphQL request is nested too deeply")
+		}
+		for _, sel := range set {
+			switch s := sel.(type) {
+			case *ast.Field:
+				fields++
+				if fields > maxFields {
+					return errorf("GraphQL request selects too many fields")
+				}
+				countDirs(s.Directives)
+				countArgs(s.Arguments)
+				if len(s.SelectionSet) > 0 {
+					if err := walk(s.SelectionSet, depth+1); err != nil {
+						return err
+					}
+				}
+			case *ast.InlineFragment:
+				countDirs(s.Directives)
+				if err := walk(s.SelectionSet, depth+1); err != nil {
+					return err
+				}
+			case *ast.FragmentSpread:
+				countDirs(s.Directives)
+				if s.Definition == nil {
+					return errorf("unknown fragment %s", s.Name)
+				}
+				countDirs(s.Definition.Directives)
+				if err := walk(s.Definition.SelectionSet, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	countDirs(w.op.Directives)
+	if err := walk(w.op.SelectionSet, 0); err != nil {
+		return nil, err
+	}
+	w.varUses = uses
+	return uses, nil
 }
 
 // plainIssueQuery removes the "( terms ) " wrapper gh puts around a search.

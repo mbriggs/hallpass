@@ -71,11 +71,74 @@ func TestAdvancedSearchIsSentAsIssue(t *testing.T) {
 		}
 	}
 
-	// A root field before the search was checked with the variable's old
-	// value, so the rewrite can't run.
-	shared := `query($q:String!,$type:SearchType!){a:search(query:$q,type:ISSUE,first:1){issueCount} b:search(query:$q,type:$type,first:1){issueCount}}`
-	if _, err := ClassifyGraphQL(gql(shared, vars("( a ) repo:acme/widgets")), nil); err == nil {
-		t.Error("advanced search after another root field passed")
+	// gh issue list --label/--search sends repository(...) before the
+	// ISSUE_ADVANCED search, using separate variables for each field.
+	const issueSearch = `query IssueSearch($repo:String!,$owner:String!,$type:SearchType!,$limit:Int,$query:String!){
+		repository(name:$repo,owner:$owner){hasIssuesEnabled}
+		search(type:$type,last:$limit,query:$query){issueCount nodes{... on Issue{number title}}}
+	}`
+	for _, tc := range []struct {
+		query     string
+		wantQuery string
+		wantRepos []string
+	}{
+		{
+			query:     "label:ci-failure repo:acme/widgets state:open type:issue",
+			wantQuery: "label:ci-failure repo:acme/widgets state:open type:issue",
+			wantRepos: []string{"acme/widgets", "acme/widgets"},
+		},
+		{
+			query:     "( bug ) repo:acme/widgets state:open type:issue",
+			wantQuery: "bug repo:acme/widgets state:open type:issue",
+			wantRepos: []string{"acme/widgets", "acme/widgets"},
+		},
+		{
+			query:     "label:ci-failure repo:acme/secret state:open type:issue",
+			wantQuery: "label:ci-failure repo:acme/secret state:open type:issue",
+			wantRepos: []string{"acme/widgets", "acme/secret"},
+		},
+	} {
+		g, err := ClassifyGraphQL(gql(issueSearch, map[string]any{
+			"owner": "acme", "repo": "widgets", "limit": 30, "type": "ISSUE_ADVANCED", "query": tc.query,
+		}), nil)
+		if err != nil {
+			t.Errorf("IssueSearch %q: %v", tc.query, err)
+			continue
+		}
+		var sent struct {
+			Variables struct{ Query, Type string } `json:"variables"`
+		}
+		if err := json.Unmarshal(g.Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if sent.Variables.Query != tc.wantQuery || sent.Variables.Type != "ISSUE" {
+			t.Errorf("IssueSearch %q: sent %q as %s, want %q as ISSUE", tc.query, sent.Variables.Query, sent.Variables.Type, tc.wantQuery)
+		}
+		var gotRepos []string
+		for _, r := range g.Repos {
+			gotRepos = append(gotRepos, r.String())
+		}
+		if strings.Join(gotRepos, ",") != strings.Join(tc.wantRepos, ",") {
+			t.Errorf("IssueSearch %q: repos %v, want %v", tc.query, gotRepos, tc.wantRepos)
+		}
+		if _, err := ClassifyGraphQL(g.Body, nil); err != nil {
+			t.Errorf("IssueSearch %q: reprinted body refused: %v", tc.query, err)
+		}
+	}
+
+	// Rewriting a variable that is also used elsewhere would change what the
+	// other field sees, so shared variables are refused wherever they appear.
+	for name, q := range map[string]string{
+		"earlier search": `query($q:String!,$type:SearchType!){a:search(query:$q,type:ISSUE,first:1){issueCount} b:search(query:$q,type:$type,first:1){issueCount}}`,
+		"shared type":    `query($q:String!,$type:SearchType!){a:search(query:$q,type:$type,first:1){issueCount} b:search(query:"repo:acme/widgets",type:$type,first:1){issueCount}}`,
+		"nested arg":     `query($q:String!,$type:SearchType!){repository(owner:"acme",name:"widgets"){issues(first:1,filterBy:{assignee:$q}){totalCount}} search(query:$q,type:$type,first:1){issueCount}}`,
+		"fragment arg":   `fragment F on Repository{issues(first:1,filterBy:{assignee:$q}){totalCount}} query($q:String!,$type:SearchType!){repository(owner:"acme",name:"widgets"){...F} search(query:$q,type:$type,first:1){issueCount}}`,
+		"same field":     `query($q:String!,$type:SearchType!){search(query:$q,after:$q,type:$type,first:1){issueCount}}`,
+		"spread twice":   `fragment S on Query{search(query:$q,type:$type,first:1){issueCount}} query($q:String!,$type:SearchType!){...S ...S}`,
+	} {
+		if _, err := ClassifyGraphQL(gql(q, vars("( a ) repo:acme/widgets")), nil); err == nil {
+			t.Errorf("shared variable (%s) passed", name)
+		}
 	}
 }
 

@@ -50,4 +50,13 @@ feature_graphql() {
   case_ gql-pr-search-colon
   check fail "doesn't allow a search term ending in a colon" "gh pr list -R acme/widgets --state all --search 'label:'"
   fake_lacks PullRequestSearch
+
+  case_ gql-issue-label
+  check 0 'fake ci failure' 'gh issue list -R acme/widgets --label ci-failure'
+  fake_has 'label:ci-failure repo:acme/widgets state:open type:issue'
+  fake_lacks 'ISSUE_ADVANCED'
+
+  case_ gql-issue-label-allowlist
+  check fail "acme/secret isn't in hallpass's allowlist" 'gh issue list -R acme/secret --label ci-failure'
+  fake_lacks IssueSearch
 }

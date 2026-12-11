@@ -244,12 +244,13 @@ func FuzzGraphQLReprint(f *testing.F) {
 		`query($o:String!,$n:String!){r:repository(owner:$o,name:$n){...F}} fragment F on Repository{name}`,
 		`{nodes(ids:["PR_a","I_b"]){id ... on PullRequest{title}}}`,
 		`{search(query:"repo:acme/widgets is:open label:bug",type:ISSUE,first:5){issueCount}}`,
+		`query($o:String!,$n:String!,$q:String!,$t:SearchType!){repository(owner:$o,name:$n){hasIssuesEnabled} search(query:$q,type:$t,first:5){issueCount}}`,
 		`mutation{addComment(input:{subjectId:"X",body:"say \"hi\"\\n\u00e9"}){clientMutationId}}`,
 		`{viewer{login}}`,
 		`mutation{addComment(input:{subjectId:"X",body:"""block\nstring"""}){clientMutationId}}`,
 		`mutation($i:AddLabelsToLabelableInput!){addLabelsToLabelable(input:$i){clientMutationId}}`,
 	} {
-		vars := `{"o":"acme","n":"widgets","i":{"labelableId":"X","labelIds":["L"]}}`
+		vars := `{"o":"acme","n":"widgets","q":"label:ci-failure repo:acme/widgets state:open type:issue","t":"ISSUE_ADVANCED","i":{"labelableId":"X","labelIds":["L"]}}`
 		// Each seed is allowed, so the fuzzer starts past the checks.
 		if _, err := ClassifyGraphQL(fuzzGQL(q, vars), nil); err != nil {
 			f.Fatalf("seed %s is refused: %v", q, err)

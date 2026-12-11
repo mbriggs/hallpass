@@ -34,6 +34,11 @@ IDs to repos, and filters text that bots would treat as a command.
 - `gql-pr-search-allowlist`: the same search of `acme/secret` is refused.
 - `gql-pr-search-colon`: a term ending in `:` is refused, since it could
   take the `repo:` after it as its value.
+- `gql-issue-label`: `gh issue list --label ci-failure` prints the fake's
+  issue. gh sends `repository(...)` before an `ISSUE_ADVANCED` search, and
+  the fake sees a plain `ISSUE` search with `label:ci-failure`.
+- `gql-issue-label-allowlist`: the same issue list on `acme/secret` is
+  refused.
 - `gql-merge`: `gh pr merge` is refused with `GraphQL: hallpass: agents may
   not merge PRs`, and no `mergePullRequest` reaches the fake.
 - `gql-approve`: `gh pr review --approve` is refused with `agents may not
