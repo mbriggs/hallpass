@@ -24,6 +24,8 @@ covered=(
   internal/policy/git.go
   internal/sshgate/ledger.go
   internal/sshgate/gate.go
+  internal/sshgate/ancestry.go
+  internal/proxy/ownership.go
   cmd/hallpass/ledger.go
   cmd/hallpass/main.go
   internal/system/system_linux.go
@@ -66,6 +68,7 @@ trap 'rm -rf "$meta"' EXIT
 #                   can update a branch the user handed over
 #   ConcurrentDeep  Concurrent with one more commit (--deep only)
 expect=(
+  Shared:pass
   Concurrent:pass
   MultiRef:pass
   SanityOwn:AgentNeverUpdatesOwnBranch

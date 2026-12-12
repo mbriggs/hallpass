@@ -76,15 +76,14 @@ It prevents these:
   branch, add labels, or rerun or dispatch workflows. You can allow each of
   these everywhere or in one repo. See [Policy](#policy). The first push to
   an empty repo is always allowed, though it creates the default branch.
-- **Pushing tags, protected branches, and your branches.** No policy allows
-  these. Agents can't push a tag or a branch that `protected_branches`
+- **Pushing tags and protected branches.** Agents can't push a tag or a branch that `protected_branches`
   names. The default branch is the one exception: `push.default` alone
-  decides it. Agents also can't update or delete a branch they didn't
+  decides it. By default agents can't update or delete a branch they didn't
   create. The broker remembers the commit an agent last pushed to each
   branch. Once you push a commit of your own to the branch with
   `git personal`, or delete it and make it again at another commit, it's
   yours. A branch you recreate at the agent's own last commit still counts
-  as the agent's, since it holds only the agent's work.
+  as the agent's. See [Policy](#policy) for how to share other branches.
 - **Workflow injection.** Shai-Hulud committed a workflow to send repo
   secrets out. git goes over SSH, where GitHub doesn't check workflow
   changes, so the broker reads every pushed pack and refuses a branch whose
@@ -96,7 +95,7 @@ It prevents these:
   the token. Through gh, the broker refuses every write to the contents API,
   and `login` and `install-pat` refuse tokens with `workflow` scope.
 - **Settings, secrets, and admin.** The broker refuses repo settings,
-  branch protection, hooks, deploy keys, secrets and their names, release
+  changes to branch protection, hooks, deploy keys, secrets and their names, release
   changes, and deletes, and no policy can allow them. It also refuses
   anything outside an allowed repo's API, such as creating a repo or a gist
   on your account. It refuses reading rulesets and Actions variables unless
@@ -117,8 +116,8 @@ It mitigates these:
 
 - **Agents changing other people's work as you.** Agent PRs, comments, and
   pushes show as you, so no org has to approve anything, and nobody can tell
-  them from yours. To keep that from reaching colleagues, agents can edit
-  only PRs, issues, and comments you wrote.
+  them from yours. By default agents can edit only PRs, issues, and
+  comments you wrote. Only issues have an opt-in for other authors.
 - **A stolen token.** A PAT expires within a year, and `status` warns from
   14 days out. A device-login token doesn't expire. Run `login` again every
   few months, which revokes the old one.
@@ -126,7 +125,9 @@ It mitigates these:
   refuses, with the client's uid and process chain, for example
   `git push origin fix < claude`. `sudo /opt/hallpass/bin/hallpass log`
   prints it a line per request, and `--refused`, `--repo`, and `--since`
-  narrow it down. `log --summary` counts the refusals by repo and reason,
+  narrow it down. Without sudo, `log --summary` shows counts by category
+  since the broker started, across all users. It omits repository names,
+  commands, and request text. With sudo, `log --summary` counts the refusals by repo and reason,
   and keeps the command that would allow each one where the refusal names
   it, so you can see which policies agents keep running into. The log
   itself is in the journal on Linux and `/var/log/hallpass.log` on macOS.
@@ -264,7 +265,7 @@ the git push. Denying `pr.merge` refuses `gh pr merge` and
 
 | On by default | Off by default |
 | --- | --- |
-| `pr.create`, `pr.edit`, `pr.request-review`, `issue.edit`, `comment`, `review.comment`, `anonymous` | `issue.create`, `assign`, `push.default`, `review.verdict`, `pr.merge`, `labels`, `workflow.rerun`, `workflow.dispatch`, `status.write` |
+| `pr.create`, `pr.edit`, `pr.request-review`, `issue.edit`, `comment`, `review.comment`, `anonymous` | `issue.create`, `issue.edit-others`, `label.create`, `milestones`, `push.mine`, `push.any`, `push.rewrite`, `push.delete`, `assign`, `push.default`, `review.verdict`, `pr.merge`, `labels`, `workflow.rerun`, `workflow.dispatch`, `status.write` |
 
 `review.verdict` covers approving and requesting changes. `pr.merge` covers
 merging, the merge queue, and auto-merge. `status.write` covers commit
@@ -300,6 +301,22 @@ remove it.
   that often deploys with real secrets.
 - `status.write` lets agents report any status context as passing,
   including one branch protection requires.
+- `issue.edit-others` extends `issue.edit` to issues anyone opened. PRs
+  and comments still require your authorship. `label.create` lets agents
+  define labels. Applying them needs `labels`. `milestones` lets agents
+  create, edit, and close milestones.
+- `push.mine` lets agents extend a branch of an open PR you authored
+  in the same repository. The broker checks the head repo, branch and
+  commit with GitHub twice, including just before forwarding. Anyone with
+  access to the branch could have contributed commits.
+- `push.any` includes other people's branches, even without a PR. Both
+  grants leave protected branches and the default branch under their
+  existing rules. Neither adds a shared tip to the ledger.
+- For a shared branch, the broker must find a path from the new commit
+  back to the old tip in the push. It can refuse a fast-forward if Git
+  omitted an intermediate commit. `push.rewrite` removes this check and
+  permits discarding commits. `push.delete` permits deletion. Each needs
+  `push.mine` or `push.any` to grant access to the branch first.
 - `push.default` passes even when `protected_branches` names the default
   branch. Agents still can't delete it, but they can force-push it, because
   the broker can't tell a force push from a fast-forward. Turn on GitHub's
@@ -382,7 +399,7 @@ Two more kinds of name open or close reads that the built-in tables don't
 cover, with the same `allow`, `deny`, and `reset`, and no rebuild:
 
 ```sh
-sudo /opt/hallpass/bin/hallpass policy allow read:deployments --repo acme/widgets
+sudo /opt/hallpass/bin/hallpass policy allow read:rulesets --repo acme/widgets
 sudo /opt/hallpass/bin/hallpass policy deny read:actions/runs/#/logs --repo acme/secret
 sudo /opt/hallpass/bin/hallpass policy allow field:Repository.hasProjectsEnabled
 ```
@@ -398,33 +415,27 @@ sudo /opt/hallpass/bin/hallpass policy allow field:Repository.hasProjectsEnabled
 A refusal that one of these would fix names it:
 
 ```text
-hallpass: hallpass doesn't allow reading repos/{repo}/deployments in acme/widgets. Reads are limited to code, PRs, issues, checks, and Actions runs. To allow it: sudo /opt/hallpass/bin/hallpass policy allow read:deployments --repo acme/widgets
+hallpass: hallpass doesn't allow reading repos/{repo}/rulesets in acme/widgets. Reads are limited to code, PRs, issues, checks, and Actions runs. To allow it: sudo /opt/hallpass/bin/hallpass policy allow read:rulesets --repo acme/widgets
 ```
 
-Agents can also search issues, PRs, and code in one allowed repo, `--read`
-entries included. `gh search issues`, `gh search prs`, and `gh search code`
-need `--repo OWNER/NAME`, which gh sends as `repo:OWNER/NAME`. The broker
-refuses a search without exactly one `repo:`, or with `user:`, `org:`, or
-`owner:` (what `--owner` sends):
+Agents can read reactions, deployment history and statuses, and the
+required checks and reviews for a branch. The broker removes deployment
+payloads, review bypass allowances and dismissal restrictions.
 
-```text
-hallpass: hallpass searches code only within one repo; add repo:OWNER/NAME (gh search code --repo OWNER/NAME)
+Search issues, PRs and code with one or more allowed repositories,
+including read-only entries. Keep every `repo:OWNER/NAME` outside quotes
+and parentheses, separated by plain spaces. Group alternatives together
+so the repository scope covers every alternative.
+
+```sh
+/opt/hallpass/bin/hallpass gh issue list -R acme/widgets --search '(label:"needs review" OR label:bug)'
+/opt/hallpass/bin/hallpass gh search code --repo acme/widgets --repo acme/tools widget
 ```
 
-In an issue or PR search, `repo:` must be lowercase and stand at the
-start or after a plain space, and the query can't hold a tab, a line
-break, or any other kind of space: GitHub reads `repo:` after one of
-those as part of the term before it and searches everywhere. The broker
-also checks the answer to a REST search, as it does for code.
-
-A code search may quote a phrase, but `repo:` must stand outside quotes,
-and `repo:`, `user:`, `org:`, and `owner:` can't appear anywhere else in
-the query, even quoted. The broker also checks GitHub's answer, and if
-any result is from another repo, it refuses the whole answer. A policy
-that denies any `read:contents/...` pattern on a repo turns code search
-off there, since a search would show whether the denied files hold a
-word. There's no separate name for code search. GitHub answers code search only with a token, so the broker
-refuses one in a repo outside the allowlist, public or not.
+Authenticated searches require explicit repository scopes. The broker
+checks each repository and every REST result. An unlisted result stops
+the entire answer. Denying reads of any contents path disables code
+search for that repository.
 
 No name adds a write, and none opens secrets and their names, Actions
 permissions and runners, environment secrets and variables, branch
@@ -433,7 +444,7 @@ security findings, or `Repository.tempCloneToken`. Rulesets
 (`read:rulesets`) and Actions variables (`read:actions/variables`) are
 off by default, and a policy can open them. Those names open REST routes.
 Over GraphQL, agents can't read rulesets, the rules that apply to a ref,
-branch protection past the one field `gh pr status` reads, deploy keys, or
+branch protection beyond required checks and reviews, deploy keys, or
 Dependabot alerts, and no `field:` name opens them.
 
 The broker checks each client's uid against `uids` in the config, from the
@@ -566,6 +577,7 @@ Run `hallpass help` for the full list. Root commands go through
 | `disallow OWNER/REPO` | root | Removes an allowlist entry |
 | `policy allow\|deny\|reset OP... [--repo OWNER/REPO]` | root | Changes what agents may do, everywhere or in one entry |
 | `policy show [OWNER/REPO]` | you | Lists the operations and protected paths, or what's in effect in one repo |
+| `log --summary` | you | Counts refusals by category since startup |
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |
 | `status [--check]` | you | Reports the broker's state. `--check` also asks GitHub |

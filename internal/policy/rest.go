@@ -16,8 +16,9 @@ import (
 // REST is a classified REST request to api.github.com.
 type REST struct {
 	// Repo is the repo the request touches, or nil for /user and the like.
-	Repo  *github.Repo
-	Write bool
+	Repo        *github.Repo
+	SearchRepos []github.Repo
+	Write       bool
 	// Ops are the operations a write does. The repo's config must allow
 	// each one.
 	Ops []op.Op
@@ -73,6 +74,8 @@ var reads = []string{
 	// No issues/#/timeline: it carries the bodies of issues in other repos
 	// that cross-reference this one.
 	"issues", "issues/#", "issues/#/comments", "issues/#/events", "issues/#/labels",
+	"issues/#/reactions", "issues/comments/#/reactions", "pulls/comments/#/reactions", "commits/comments/#/reactions",
+	"deployments", "deployments/#", "deployments/#/statuses", "deployments/#/statuses/#",
 	"issues/comments/#", "issues/events/#", "labels", "labels/*", "milestones", "milestones/#",
 	"assignees", "assignees/*", "collaborators/*/permission",
 	"check-runs/#", "check-runs/#/annotations", "check-suites/#", "check-suites/#/check-runs",
@@ -211,24 +214,28 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (*REST, error) 
 		r.Route = "GET " + rawPath
 		return r, nil
 	case method == "GET" && rawPath == "/search/issues":
-		repo, err := SearchRepo(query.Get("q"))
+		repos, err := searchRepos(query.Get("q"), false)
 		if err != nil {
 			return r.anonymous(err.Error()), nil
 		}
-		r.Repo, r.Route, r.Answer = &repo, "GET /search/issues", issueAnswer(repo)
+		r.Repo, r.Route, r.Answer = &repos[0], "GET /search/issues", issueAnswer(repos...)
+		r.SearchRepos = repos
 		return r, nil
 	case method == "GET" && rawPath == "/search/code":
 		// GitHub answers code search only with a token, so a query the
 		// broker can't confine is refused, not sent without one.
-		repo, err := CodeSearchRepo(query.Get("q"))
+		repos, err := searchRepos(query.Get("q"), true)
 		if err != nil {
 			return nil, err
 		}
-		if from := g.deniesContents(repo); from != "" {
-			return nil, errorf("hallpass doesn't search code in %s: the policy for %s denies reading some of its files", repo, from)
+		for _, repo := range repos {
+			if from := g.deniesContents(repo); from != "" {
+				return nil, errorf("hallpass doesn't search code in %s: the policy for %s denies reading some of its files", repo, from)
+			}
 		}
-		r.Repo, r.Route, r.NeedsToken = &repo, "GET /search/code", true
-		r.Strip, r.Answer = []string{"temp_clone_token"}, codeAnswer(repo)
+		r.SearchRepos = repos
+		r.Repo, r.Route, r.NeedsToken = &repos[0], "GET /search/code", true
+		r.Strip, r.Answer = []string{"temp_clone_token"}, codeAnswer(repos...)
 		return r, nil
 	case len(segs) < 3 || segs[0] != "repos":
 		why := "hallpass doesn't allow " + method + " " + rawPath
@@ -283,6 +290,12 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (*REST, error) 
 			// at the top of /repos/o/r and nested in parent, source, and
 			// PRs' base.repo and head.repo.
 			r.Strip = []string{"temp_clone_token"}
+			if len(rest) > 0 && rest[0] == "deployments" {
+				r.Strip = append(r.Strip, "payload")
+			}
+			if reviewRequirements(rest) {
+				r.Strip = append(r.Strip, "bypass_pull_request_allowances", "dismissal_restrictions")
+			}
 		}
 		r.Route = "GET " + pattern(rest)
 		if from != "default" {
@@ -489,6 +502,9 @@ func restWrites(repo github.Repo, rest []string) []restWrite {
 		{method: "PATCH", path: "issues/comments/#", op: op.Comment, keys: []string{"body"}, authored: "/issues/comments/" + n(2)},
 		{method: "PATCH", path: "pulls/comments/#", op: op.ReviewComment, keys: []string{"body"}, authored: "/pulls/comments/" + n(2)},
 
+		{method: "POST", path: "labels", op: op.LabelCreate, keys: []string{"name", "color", "description"}},
+		{method: "POST", path: "milestones", op: op.Milestones, keys: []string{"title", "description", "state", "due_on"}},
+		{method: "PATCH", path: "milestones/#", op: op.Milestones, keys: []string{"title", "description", "state", "due_on"}},
 		{method: "POST", path: "issues/#/labels", op: op.Labels, keys: []string{"labels"}},
 		{method: "PUT", path: "pulls/#/merge", op: op.PRMerge, keys: []string{"commit_title", "commit_message", "sha", "merge_method"}, empty: true},
 		{method: "POST", path: "actions/runs/#/rerun", op: op.WorkflowRerun, keys: []string{"enable_debug_logging"}, empty: true},

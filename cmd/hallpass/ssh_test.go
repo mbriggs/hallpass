@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -515,8 +516,17 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln2.Close()
+	sharedConfig := *gateConfig
+	sharedConfig.Repos = []config.Repo{{Match: "acme/widgets", Allow: []config.Grant{"push.mine"}}}
+	var checks, revokeAt atomic.Int32
 	gate2 := &sshgate.Server{
-		Config:    gateConfig,
+		Config: &sharedConfig,
+		OwnPR: func(_ context.Context, _ github.Repo, branch, tip string) bool {
+			if branch != "agent/reuse" {
+				return false
+			}
+			return checks.Add(1) != revokeAt.Load()
+		},
 		Signer:    key,
 		Ledger:    gate.Ledger,
 		Spool:     small,
@@ -527,6 +537,23 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 	}
 	go gate2.Serve(ln2)
 	env = append(env, "HALLPASS_RUN_DIR="+tmp2)
+
+	// A PR grant permits extending a user branch without taking ownership.
+	ok("checkout", "-q", "--detach", "origin/agent/reuse")
+	ok("commit", "-q", "--allow-empty", "-m", "extend a user PR")
+	ok("push", "-q", "origin", "HEAD:agent/reuse")
+	extended, _ := gitIn(work, env, "rev-parse", "HEAD")
+	if checks.Load() != 2 || gate.Ledger.Tip(widgets, "agent/reuse") == strings.TrimSpace(extended) {
+		t.Fatal("shared PR was not rechecked or acquired ledger ownership")
+	}
+	revokeAt.Store(checks.Load() + 2)
+	ok("commit", "-q", "--allow-empty", "-m", "PR closes during push")
+	refused("could not reconfirm", "push", "origin", "HEAD:agent/reuse")
+	ok("reset", "-q", "--hard", "HEAD~1")
+	refused("push.delete", "push", "origin", ":agent/reuse")
+	refused("push.rewrite", "push", "--force", "origin", "HEAD~1:agent/reuse")
+	refused("agents can only update", "push", "--force", "origin", "HEAD:agent/gone")
+	ok("checkout", "-q", "-")
 
 	// A push past the spool's room is refused before any of it reaches
 	// GitHub.

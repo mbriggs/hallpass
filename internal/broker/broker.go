@@ -82,9 +82,10 @@ type Request struct {
 
 // Response is what the broker sends back. Error is set alone on failure.
 type Response struct {
-	Error     string  `json:"error,omitempty"`
-	Status    *Status `json:"status,omitempty"`
-	Signature string  `json:"signature,omitempty"`
+	Refusals  map[string]uint64 `json:"refusals,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	Status    *Status           `json:"status,omitempty"`
+	Signature string            `json:"signature,omitempty"`
 }
 
 // maxRequest bounds a control request. A commit to sign carries its whole
@@ -121,10 +122,11 @@ type CredStatus struct {
 
 // Server answers the control socket.
 type Server struct {
-	Config *config.Config
-	Creds  Creds
-	Log    *slog.Logger
-	HTTP   *http.Client
+	Refusals func() map[string]uint64
+	Config   *config.Config
+	Creds    Creds
+	Log      *slog.Logger
+	HTTP     *http.Client
 	// SSHCheck confirms GitHub accepts the SSH key, and says which address
 	// it reached GitHub at.
 	SSHCheck func() (login, addr string, err error)
@@ -180,6 +182,12 @@ func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) Response 
 		return refuse("malformed request")
 	}
 	switch req.Op {
+	case "refusals":
+		if s.Refusals == nil {
+			return refuse("refusal counters unavailable")
+		}
+		log.Info("allowed", "op", "refusals")
+		return Response{Refusals: s.Refusals()}
 	case "status":
 		log.Info("allowed", "op", "status", "check", req.Check)
 		return Response{Status: s.status(req.Check)}

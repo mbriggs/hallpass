@@ -26,8 +26,8 @@ func TestCodeSearchRepo(t *testing.T) {
 		`'single' repo:acme/widgets`,
 	}
 	for _, q := range allowed {
-		repo, err := CodeSearchRepo(q)
-		if err != nil || repo.Key() != "acme/widgets" {
+		repo, err := searchRepos(q, true)
+		if err != nil || len(repo) != 1 || repo[0].Key() != "acme/widgets" {
 			t.Errorf("%s: %v, %v", q, repo, err)
 		}
 	}
@@ -38,10 +38,9 @@ func TestCodeSearchRepo(t *testing.T) {
 		{`widget owner:acme repo:acme/widgets`, "doesn't allow owner:"},
 		{`widget -user:acme repo:acme/widgets`, "doesn't allow user:"},
 		{`"user:acme" repo:acme/widgets`, "doesn't allow user:"},
-		{`repo:acme/widgets repo:acme/secret`, "one repo:"},
-		{`"repo:acme/secret" repo:acme/widgets`, "one repo:"},
-		{`x.repo:acme/secret repo:acme/widgets`, "one repo:"},
-		{"x repo:acme/secret repo:acme/widgets", "one repo:"},
+		{`"repo:acme/secret" repo:acme/widgets`, "after a space"},
+		{`x.repo:acme/secret repo:acme/widgets`, "after a space"},
+		{"x repo:acme/secret repo:acme/widgets", "only plain spaces"},
 		{`"repo:acme/widgets"`, "outside quotes"},
 		{`-repo:acme/widgets`, "outside quotes"},
 		{`repo:acme/widgets"x"`, "outside quotes"},
@@ -50,13 +49,13 @@ func TestCodeSearchRepo(t *testing.T) {
 		{`"unclosed repo:acme/widgets`, "unclosed quote"},
 		{`"\" repo:acme/widgets`, "unclosed quote"},
 		{`widget repo:acme`, "not a GitHub repo path"},
-		{`x(repo:acme/widgets`, "space before repo:"},
-		{"x\trepo:acme/widgets", "space before repo:"},
+		{`x(repo:acme/widgets`, "after a space"},
+		{"x\trepo:acme/widgets", "only plain spaces"},
 		{`repo:/acme/widgets/`, "repo:OWNER/NAME exactly"},
 		{`repo:acme/widgets.git`, "repo:OWNER/NAME exactly"},
 	}
 	for _, c := range refused {
-		if repo, err := CodeSearchRepo(c.q); err == nil || !strings.Contains(err.Error(), c.want) {
+		if repo, err := searchRepos(c.q, true); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, %v, want %q", c.q, repo, err, c.want)
 		}
 	}
@@ -92,7 +91,7 @@ func TestCodeAnswer(t *testing.T) {
 		{`{"total_count":2,"items":[` + item("acme/widgets") + `,` + item("ACME/Widgets") + `]}`, ""},
 		{`{"total_count":0,"items":[]}`, ""},
 		{`{"total_count":2,"items":[` + item("acme/widgets") + `,` + item("acme/secret") + `]}`, other},
-		{`{"items":[` + item("acme/widgets-old") + `]}`, "If acme/widgets was renamed"},
+		{`{"items":[` + item("acme/widgets-old") + `]}`, "Check for renamed repositories"},
 		{`{"items":[{"path":"a.go"}]}`, other},
 		{`{"items":[{"path":"a.go","repository":{"full_name":7}}]}`, other},
 		{`{"items":{}}`, "no list of results"},
@@ -145,8 +144,8 @@ func TestCodeSearchContentsDeny(t *testing.T) {
 	}
 }
 
-// A code search the broker allows names exactly one scope, repo:R for the
-// repo it returns, however GitHub splits the query into terms. This checks
+// A code search the broker allows names only scopes for the
+// repos it returns, however GitHub splits the query into terms. This checks
 // that against the raw text, with no tokenizing at all.
 func FuzzCodeSearchRepo(f *testing.F) {
 	for _, q := range []string{
@@ -162,16 +161,21 @@ func FuzzCodeSearchRepo(f *testing.F) {
 	}
 	scope := regexp.MustCompile(`(?:^|[^a-z0-9])(repo|org|user|owner):([^\s()"]*)`)
 	f.Fuzz(func(t *testing.T, q string) {
-		repo, err := CodeSearchRepo(q)
+		repo, err := searchRepos(q, true)
 		if err != nil {
 			return
 		}
 		ms := scope.FindAllStringSubmatch(strings.ToLower(q), -1)
-		if len(ms) != 1 || ms[0][1] != "repo" {
-			t.Fatalf("%q allowed for %s, but holds scopes %q", q, repo, ms)
+		if len(ms) != len(repo) {
+			t.Fatal(q)
 		}
-		if got, err := github.ParseRepo(ms[0][2]); err != nil || got.Key() != repo.Key() {
-			t.Fatalf("%q allowed for %s, but its repo: names %q", q, repo, ms[0][2])
+		for i, m := range ms {
+			if m[1] != "repo" {
+				t.Fatalf("%q allowed for %s, but holds scopes %q", q, repo, ms)
+			}
+			if got, err := github.ParseRepo(m[2]); err != nil || got.Key() != repo[i].Key() {
+				t.Fatalf("%q allowed for %s, but its repo: names %q", q, repo, m[2])
+			}
 		}
 	})
 }

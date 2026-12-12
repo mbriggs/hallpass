@@ -212,6 +212,9 @@ type Branches struct {
 	// they created, or "" for any other branch. Agents may update or delete
 	// a branch only from that commit.
 	Tip func(branch string) string
+	// Share checks an unowned tip. The caller must verify ancestry before
+	// forwarding and keep shared updates out of the ownership ledger.
+	Share func(RefUpdate) bool
 	// Repo names the repo in refusal messages.
 	Repo github.Repo
 }
@@ -281,6 +284,12 @@ func checkUpdate(u RefUpdate, b Branches) string {
 		tip = b.Tip(branch)
 	}
 	if tip != "" && tip == u.Old {
+		return ""
+	}
+	if b.Share != nil && b.Share(u) {
+		if u.Delete() && !b.Ops.Has(op.PushDelete) {
+			return "deleting a shared branch requires push.delete"
+		}
 		return ""
 	}
 	verb := "update"

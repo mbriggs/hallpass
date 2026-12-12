@@ -30,6 +30,10 @@ func TestStripsCloneTokensAtAnyDepth(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/acme/widgets/deployments":
+			io.WriteString(w, `[{"id":3,"payload":{"sensitive":"private"}}]`)
+		case "GET /repos/acme/widgets/branches/main/protection/required_pull_request_reviews":
+			io.WriteString(w, `{"required_approving_review_count":2,"bypass_pull_request_allowances":{"sensitive":1},"dismissal_restrictions":{"sensitive":1}}`)
 		case "GET /repos/acme/widgets/contents/README.md":
 			io.WriteString(w, readme)
 		case "POST /repos/acme/widgets/pulls":
@@ -51,6 +55,8 @@ func TestStripsCloneTokensAtAnyDepth(t *testing.T) {
 		status             int
 		keep               []string
 	}{
+		{"GET", "/repos/acme/widgets/deployments", "", 200, []string{`"id":3`}},
+		{"GET", "/repos/acme/widgets/branches/main/protection/required_pull_request_reviews", "", 200, []string{`"required_approving_review_count":2`}},
 		{"GET", "/repos/acme/widgets", "", 200, []string{`"full_name":"acme/up"`}},
 		{"GET", "/repos/acme/widgets/pulls", "", 200, []string{`"body":"<b>&</b>"`, `"id":12345678901234567`}},
 		{"GET", "/repos/acme/widgets/contents/README.md", "", 200, []string{readme}},
@@ -64,7 +70,7 @@ func TestStripsCloneTokensAtAnyDepth(t *testing.T) {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != c.status || strings.Contains(string(body), "temp_clone_token") {
+		if resp.StatusCode != c.status || strings.Contains(string(body), "sensitive") || strings.Contains(string(body), "temp_clone_token") {
 			t.Errorf("%s %s: %d %s", c.method, c.path, resp.StatusCode, body)
 		}
 		for _, k := range c.keep {

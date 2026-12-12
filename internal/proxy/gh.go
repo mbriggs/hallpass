@@ -135,6 +135,15 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 			log = log.With("repo", rest.Repo.String())
 			rule, listed = s.Config.Allowed(*rest.Repo)
 		}
+		if len(rest.SearchRepos) > 1 {
+			for _, r := range rest.SearchRepos {
+				if _, ok := s.Config.Allowed(r); !ok {
+					refuse(http.StatusForbidden, r.String()+" isn't in hallpass's allowlist")
+					return
+				}
+			}
+			log = log.With("repos", joinRepos(rest.SearchRepos))
+		}
 		if rest.Repo != nil && !listed {
 			why := rest.Repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + rest.Repo.String()
 			if rest.Write || rest.NeedsToken {
@@ -165,7 +174,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 				case err != nil:
 					refuse(http.StatusBadGateway, "couldn't check who wrote it: "+err.Error())
 					return
-				case !ok:
+				case !ok && (isPR || !slices.Contains(rest.Ops, op.IssueEdit) || !rule.Ops.Has(op.IssueOthers)):
 					refuse(http.StatusForbidden, "agents may only change PRs, issues, and comments you wrote")
 					return
 				case isPR:
@@ -526,7 +535,10 @@ func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err 
 	if s.Config.Token != nil {
 		login = s.Config.Token.Login
 	}
-	return login != "" && strings.EqualFold(obj.User.Login, login), obj.PullRequest != nil, nil
+	if login == "" || obj.User.Login == "" {
+		return false, false, errors.New("missing author or token login")
+	}
+	return strings.EqualFold(obj.User.Login, login), obj.PullRequest != nil, nil
 }
 
 // storageHosts are where GitHub redirects downloads of run logs, artifacts,

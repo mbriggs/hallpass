@@ -99,6 +99,13 @@ func floored(rest []string) bool {
 	return branchProtection(rest)
 }
 
+// Only the two operational summaries, never administration or subroutes.
+func reviewRequirements(s []string) bool {
+	n := len(s)
+	return n >= 4 && s[0] == "branches" && s[n-2] == "protection" &&
+		!slices.Contains(s[2:n-2], "protection") && (s[n-1] == "required_status_checks" || s[n-1] == "required_pull_request_reviews")
+}
+
 // branchProtection reports whether a path is a branch's protection
 // settings, branches/NAME/protection[/...]. Branch names can hold slashes,
 // so any protection segment after the first name counts, and a branch
@@ -107,7 +114,7 @@ func branchProtection(segs []string) bool {
 	if len(segs) < 3 || segs[0] != "branches" {
 		return false
 	}
-	return slices.Contains(segs[2:], "protection")
+	return !reviewRequirements(segs) && slices.Contains(segs[2:], "protection")
 }
 
 // overlapsFloor reports whether a config pattern could match a path under
@@ -139,6 +146,9 @@ func overlapsFloor(pat string) bool {
 	// A branch pattern reaches protection settings when a segment past the
 	// branch name could be protection, or ** could cover one.
 	if ps[0] == "branches" {
+		if !tail && reviewRequirements(ps) && !slices.Contains(ps[2:len(ps)-2], "*") {
+			return false
+		}
 		if tail {
 			return true
 		}

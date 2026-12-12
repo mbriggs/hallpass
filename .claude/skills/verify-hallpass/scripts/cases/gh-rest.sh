@@ -73,7 +73,11 @@ feature_rest() {
   fake_lacks search/code
 
   case_ rest-code-search-two-repos
-  check fail 'hallpass allows one repo: per code search' "gh api 'search/code?q=widget+repo:acme/widgets+repo:acme/readonly'"
+  check 0 'widget0.go' "gh api 'search/code?q=widget+repo:acme/widgets+repo:acme/readonly'"
+  fake_has search/code
+
+  case_ rest-code-search-unlisted-second-repo
+  check fail "acme/secret isn't in hallpass's allowlist" "gh api 'search/code?q=widget+repo:acme/widgets+repo:acme/secret'"
   fake_lacks search/code
 
   case_ rest-code-search-allowlist

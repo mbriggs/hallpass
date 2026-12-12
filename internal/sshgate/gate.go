@@ -21,6 +21,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/op"
 	"github.com/mbriggs/hallpass/internal/peer"
 	"github.com/mbriggs/hallpass/internal/policy"
 )
@@ -38,6 +39,7 @@ type Server struct {
 	Config *config.Config
 	Signer crypto.Signer
 	Ledger *Ledger
+	OwnPR  func(context.Context, github.Repo, string, string) bool
 	// Spool holds each pushed pack while the gate checks it. Without one,
 	// the gate refuses pushes that carry a pack.
 	Spool     *Spool
@@ -409,8 +411,19 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	if def.err != nil {
 		return failed("couldn't check the default branch: " + def.err.Error())
 	}
+	shared := make(map[string]bool)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	share := func(u policy.RefUpdate) bool {
+		if rule.Ops.Has(op.PushAny) || (rule.Ops.Has(op.PushMine) && s.OwnPR != nil && s.OwnPR(ctx, repo, u.Branch(), u.Old)) {
+			shared[u.Ref] = true
+			return true
+		}
+		return false
+	}
 	check := func(def string) map[string]string {
 		return policy.CheckPush(push, policy.Branches{
+			Share:     share,
 			Default:   def,
 			Ops:       rule.Ops,
 			Protected: s.Config.ProtectedBranches,
@@ -454,7 +467,7 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 			return refuse(all(push, err.Error()))
 		}
 		defer pack.release()
-		refused, err := s.checkPack(pack, push, adv, def.name, rule.Paths, client, repo, checkWait)
+		refused, err := s.checkPack(pack, push, adv, def.name, rule, shared, client, repo, checkWait)
 		if err != nil {
 			return refuse(all(push, err.Error()))
 		}
@@ -470,6 +483,8 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 		}
 		if name != def.name {
 			def.name = name
+			// Only previously inspected exceptions may survive a change of default.
+			share = func(u policy.RefUpdate) bool { return shared[u.Ref] }
 			if refused := check(name); len(refused) > 0 {
 				return refuse(refused)
 			}
@@ -479,6 +494,16 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 		}
 	}
 
+	// PRs may have closed or moved while the pack was streaming.
+	if len(shared) > 0 && !rule.Ops.Has(op.PushAny) {
+		recheck, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		for _, u := range push.Updates {
+			if shared[u.Ref] && !s.OwnPR(recheck, repo, u.Branch(), u.Old) {
+				return refuse(all(push, "could not reconfirm your open PR at the shared branch tip"))
+			}
+		}
+	}
 	// Logged before any of it goes, so the log holds what was sent even if
 	// the broker stops before GitHub answers.
 	log.Info("forwarded", sent(push)...)
@@ -509,7 +534,7 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	// push.default governs it, not the ledger.
 	for _, ref := range accepted {
 		for _, u := range push.Updates {
-			if u.Ref != ref || u.Branch() == "" || strings.EqualFold(u.Branch(), def.name) {
+			if shared[ref] || u.Ref != ref || u.Branch() == "" || strings.EqualFold(u.Branch(), def.name) {
 				continue
 			}
 			tip := u.New
@@ -529,7 +554,7 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 // protected paths. It waits for a check slot first, since a check can hold
 // about 2 GB of commits and trees, half from the pack and half fetched from
 // GitHub. The error is the refusal for every ref.
-func (s *Server) checkPack(pack io.Reader, push policy.Push, adv []byte, def string, protected []string, client *ssh.Client, repo github.Repo, wait time.Duration) (map[string]string, error) {
+func (s *Server) checkPack(pack io.Reader, push policy.Push, adv []byte, def string, rule config.Rule, shared map[string]bool, client *ssh.Client, repo github.Repo, wait time.Duration) (map[string]string, error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
@@ -542,8 +567,15 @@ func (s *Server) checkPack(pack io.Reader, push policy.Push, adv []byte, def str
 	if err != nil {
 		return nil, err
 	}
+	if !rule.Ops.Has(op.PushRewrite) {
+		for _, u := range push.Updates {
+			if shared[u.Ref] && !u.Delete() && !fastForward(p.Objects, u) {
+				return nil, errors.New("cannot prove a fast-forward from the shared branch tip in this pack; rewriting shared branches requires push.rewrite")
+			}
+		}
+	}
 	head := refOID(adv, "refs/heads/"+def)
-	refused, err := policy.WorkflowChanges(p, push.Updates, head, protected, func(commits []string) (map[string]policy.Object, error) {
+	refused, err := policy.WorkflowChanges(p, push.Updates, head, rule.Paths, func(commits []string) (map[string]policy.Object, error) {
 		return fetchTrees(client, repo, commits)
 	})
 	if err != nil {

@@ -25,7 +25,7 @@ func TestCheckRead(t *testing.T) {
 		"environments/*/secrets", "environments/**", "environments/*/*", "hooks/#",
 		// * matches numbers too, so # reaches the floor's * segments.
 		"environments/#/secrets", "environments/#/variables",
-		"branches/*/protection", "branches/**", "branches/*/*", "branches/main/protection/required_status_checks",
+		"branches/*/protection", "branches/**", "branches/*/*", "branches/main/protection/required_status_checks/**",
 	} {
 		if err := CheckRead(bad); err == nil {
 			t.Errorf("CheckRead(%q) passed", bad)
@@ -46,6 +46,9 @@ func TestBuiltinReadsClearTheFloor(t *testing.T) {
 
 func TestBranchProtectionIsFloored(t *testing.T) {
 	for path, ok := range map[string]bool{
+		"branches/feature/x/protection/required_status_checks":     true,
+		"branches/main/protection/required_pull_request_reviews":   true,
+		"branches/main/protection/required_status_checks/contexts": false,
 		"branches/main":                           true,
 		"branches/agent/matrix":                   true,
 		"branches/main/protection":                false,
@@ -103,8 +106,8 @@ func TestRESTReadGrants(t *testing.T) {
 		ok         bool
 		msg        string // in the refusal
 	}{
-		{"not built in", "/repos/acme/widgets/deployments", nil, false, "policy allow read:deployments --repo acme/widgets"},
-		{"numbers become #", "/repos/acme/widgets/deployments/12/statuses", nil, false, "policy allow read:deployments/#/statuses --repo acme/widgets"},
+		{"built in", "/repos/acme/widgets/deployments", nil, true, ""},
+		{"numbers become #", "/repos/acme/widgets/environments/12/statuses", nil, false, "policy allow read:environments/#/statuses --repo acme/widgets"},
 		{"allowed", "/repos/acme/widgets/deployments", grants(nil, ReadLayer{From: "global", Allow: []string{"deployments"}}), true, ""},
 		{"deny a built-in", "/repos/acme/widgets/actions/runs/5/logs", grants(nil, ReadLayer{From: "acme/widgets", Deny: []string{"actions/runs/#/logs"}}), false, "The policy for acme/widgets denies it"},
 		{"exact entry beats global", "/repos/acme/widgets/deployments", grants(nil,
