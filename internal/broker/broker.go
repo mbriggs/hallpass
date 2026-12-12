@@ -19,18 +19,21 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/keys"
 	"github.com/mbriggs/hallpass/internal/peer"
 	"github.com/mbriggs/hallpass/internal/sign"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // Creds are the credentials the broker loaded. Any of them may be missing.
 type Creds struct {
-	Token   string
+	Token   []byte
 	SSH     crypto.Signer
 	Signing crypto.Signer
 	// Problems explains, per credential, why one the config names didn't
@@ -38,28 +41,34 @@ type Creds struct {
 	Problems map[string]string
 }
 
+// Close wipes the in-memory token bytes.
+func (c *Creds) Close() {
+	clear(c.Token)
+	c.Token = nil
+}
+
 // LoadCreds loads whatever credentials cfg names.
 func LoadCreds(cfg *config.Config) Creds {
 	c := Creds{Problems: map[string]string{}}
 	if cfg.Token != nil {
-		if b, p, err := keys.Split(cfg.Token.Secret); err != nil {
+		if ref, err := gitref.ParseKeyRef(cfg.Token.Secret); err != nil {
 			c.Problems["token"] = err.Error()
-		} else if secret, err := keys.Unseal(b, p); err != nil {
+		} else if secret, err := keys.Unseal(ref.Backend, ref.Path); err != nil {
 			c.Problems["token"] = "can't unseal the token: " + err.Error()
 		} else {
-			c.Token = string(secret)
+			c.Token = secret
 		}
 	}
 	load := func(name string, k *config.Key) crypto.Signer {
 		if k == nil {
 			return nil
 		}
-		b, p, err := keys.Split(k.Key)
+		ref, err := gitref.ParseKeyRef(k.Key)
 		if err != nil {
 			c.Problems[name] = err.Error()
 			return nil
 		}
-		s, err := keys.LoadSigner(b, p)
+		s, err := keys.LoadSigner(ref.Backend, ref.Path)
 		if err != nil {
 			c.Problems[name] = "can't load the key: " + err.Error()
 			return nil
@@ -71,67 +80,71 @@ func LoadCreds(cfg *config.Config) Creds {
 	return c
 }
 
-// Request is what a client sends on the control socket.
-type Request struct {
-	Op string `json:"op"` // "status" or "sign"
-	// Check asks status to confirm the credentials with GitHub.
-	Check bool `json:"check,omitempty"`
-	// Data is the git object to sign.
-	Data []byte `json:"data,omitempty"`
-}
-
-// Response is what the broker sends back. Error is set alone on failure.
-type Response struct {
-	Refusals  map[string]uint64 `json:"refusals,omitempty"`
-	Error     string            `json:"error,omitempty"`
-	Status    *Status           `json:"status,omitempty"`
-	Signature string            `json:"signature,omitempty"`
-}
-
-// maxRequest bounds a control request. A commit to sign carries its whole
-// message.
-const maxRequest = 4 << 20
-
-// Status describes the running broker.
-type Status struct {
-	Token   *CredStatus `json:"token,omitempty"`
-	SSH     *CredStatus `json:"ssh,omitempty"`
-	Signing *CredStatus `json:"signing,omitempty"`
-	Repos   []string    `json:"repos,omitempty"`
-	// Policy lists the global changes to the default operations.
-	Policy string `json:"policy,omitempty"`
-	// Checked is set when the request asked for a live check against GitHub.
-	Checked bool `json:"checked,omitempty"`
-	// Version is the running broker's build, and Binary the SHA-256 of
-	// its executable, so a client can tell it's running an old install.
-	Version string `json:"version,omitempty"`
-	Binary  string `json:"binary,omitempty"`
-}
-
-// CredStatus describes one credential.
-type CredStatus struct {
-	Problem    string    `json:"problem,omitempty"`
-	Login      string    `json:"login,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	Created    time.Time `json:"created,omitzero"`
-	Expires    time.Time `json:"expires,omitzero"`
-	Public     string    `json:"public,omitempty"`
-	Addr       string    `json:"addr,omitempty"`
-	CheckError string    `json:"check_error,omitempty"`
-}
-
-// Server answers the control socket.
-type Server struct {
-	Refusals func() map[string]uint64
+// Options configures a control-socket server.
+type Options struct {
 	Config   *config.Config
 	Creds    Creds
 	Log      *slog.Logger
+	Refusals func() map[string]uint64
 	HTTP     *http.Client
 	// SSHCheck confirms GitHub accepts the SSH key, and says which address
 	// it reached GitHub at.
 	SSHCheck func() (login, addr string, err error)
 	Version  string
 	Binary   string
+}
+
+// Server answers the control socket.
+type Server struct {
+	refusals func() map[string]uint64
+	cfg      *config.Snapshot
+	credsMu  sync.RWMutex
+	creds    Creds
+	log      *slog.Logger
+	http     *http.Client
+	sshCheck func() (login, addr string, err error)
+	version  string
+	binary   string
+}
+
+// NewServer constructs a control-socket server from opts.
+func NewServer(opts Options) (*Server, error) {
+	if opts.Config == nil {
+		return nil, errors.New("broker: config is required")
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	hc := opts.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	creds := opts.Creds
+	creds.Token = slices.Clone(opts.Creds.Token)
+	return &Server{
+		refusals: opts.Refusals,
+		cfg:      opts.Config.Snapshot(),
+		creds:    creds,
+		log:      log,
+		http:     hc,
+		sshCheck: opts.SSHCheck,
+		version:  opts.Version,
+		binary:   opts.Binary,
+	}, nil
+}
+
+// Close wipes the server's owned copy of the API token bytes.
+func (s *Server) Close() {
+	s.credsMu.Lock()
+	s.creds.Close()
+	s.credsMu.Unlock()
+}
+
+func (s *Server) token() string {
+	s.credsMu.RLock()
+	defer s.credsMu.RUnlock()
+	return string(s.creds.Token)
 }
 
 func (s *Server) Serve(ln net.Listener) error {
@@ -149,81 +162,84 @@ func (s *Server) Serve(ln net.Listener) error {
 
 // Permitted reports whether the peer may use the broker at all.
 func (s *Server) Permitted(p peer.Peer) bool {
-	return p.Known && slices.Contains(s.Config.UIDs, p.UID)
+	return p.Permitted(s.cfg.UIDs())
 }
 
 func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	p := peer.Of(conn)
-	log := s.Log.With("uid", p.UID, "pid", p.PID, "procs", p.Procs)
+	log := s.log.With("uid", p.UID, "pid", p.PID, "procs", p.Procs)
 
 	resp := s.respond(conn, p, log)
 	b, _ := json.Marshal(resp)
 	_, _ = conn.Write(append(b, '\n'))
 }
 
-func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) Response {
+func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) wire.Response {
 	if !s.Permitted(p) {
 		log.Warn("refused", "reason", "uid not permitted")
-		return Response{Error: fmt.Sprintf("uid %d may not use hallpass", p.UID)}
+		return wire.Response{Error: fmt.Sprintf("uid %d may not use hallpass", p.UID)}
 	}
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64<<10), maxRequest)
-	refuse := func(reason string) Response {
+	sc.Buffer(make([]byte, 64<<10), wire.MaxControlRequest)
+	refuse := func(reason string) wire.Response {
 		log.Warn("refused", "reason", reason)
-		return Response{Error: reason}
+		return wire.Response{Error: reason}
 	}
 	if !sc.Scan() {
 		return refuse("empty request")
 	}
-	var req Request
+	var req wire.Request
 	if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
 		return refuse("malformed request")
 	}
+	if req.Version != wire.ProtocolVersion {
+		return refuse(fmt.Sprintf("unsupported protocol version %d (broker expects %d)", req.Version, wire.ProtocolVersion))
+	}
 	switch req.Op {
 	case "refusals":
-		if s.Refusals == nil {
+		if s.refusals == nil {
 			return refuse("refusal counters unavailable")
 		}
 		log.Info("allowed", "op", "refusals")
-		return Response{Refusals: s.Refusals()}
+		return wire.Response{Refusals: s.refusals()}
 	case "status":
 		log.Info("allowed", "op", "status", "check", req.Check)
-		return Response{Status: s.status(req.Check)}
+		return wire.Response{Status: s.status(req.Check)}
 	case "sign":
 		return s.sign(req.Data, log)
 	}
 	return refuse(fmt.Sprintf("unknown op %q", req.Op))
 }
 
-func (s *Server) sign(data []byte, log *slog.Logger) Response {
-	if s.Creds.Signing == nil {
-		return Response{Error: "this machine has no signing key. Create one: sudo /opt/hallpass/bin/hallpass signing-key create"}
+func (s *Server) sign(data []byte, log *slog.Logger) wire.Response {
+	if s.creds.Signing == nil {
+		return wire.Response{Error: "this machine has no signing key. Create one: sudo /opt/hallpass/bin/hallpass signing-key create"}
 	}
 	what, err := sign.Describe(data)
 	if err != nil {
 		log.Warn("refused", "op", "sign", "reason", err.Error())
-		return Response{Error: err.Error()}
+		return wire.Response{Error: err.Error()}
 	}
-	sig, err := sign.Sign(s.Creds.Signing, data)
+	sig, err := sign.Sign(s.creds.Signing, data)
 	if err != nil {
 		log.Error("signing failed", "err", err)
-		return Response{Error: "signing failed: " + err.Error()}
+		return wire.Response{Error: "signing failed: " + err.Error()}
 	}
 	log.Info("signed", "object", what)
-	return Response{Signature: string(sig)}
+	return wire.Response{Signature: string(sig)}
 }
 
-func (s *Server) status(check bool) *Status {
-	cfg := s.Config
-	st := &Status{Checked: check, Version: s.Version, Binary: s.Binary}
-	if t := cfg.Token; t != nil {
-		st.Token = &CredStatus{Problem: s.Creds.Problems["token"], Login: t.Login, Source: t.Source, Created: t.Created, Expires: t.Expires}
-		if check && s.Creds.Token != "" {
+func (s *Server) status(check bool) *wire.Status {
+	cfg := s.cfg
+	st := &wire.Status{Checked: check, Version: s.version, Binary: s.binary}
+	if t := cfg.Token(); t != nil {
+		st.Token = &wire.CredStatus{Problem: s.creds.Problems["token"], Login: t.Login, Source: t.Source, Created: t.Created, Expires: t.Expires}
+		if tok := s.token(); check && tok != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			info, err := github.CheckToken(ctx, s.HTTP, cfg.API(), s.Creds.Token)
+			info, err := github.CheckToken(ctx, s.http, cfg.API(), tok)
 			switch {
 			case err != nil:
 				st.Token.CheckError = err.Error()
@@ -232,21 +248,21 @@ func (s *Server) status(check bool) *Status {
 			}
 		}
 	}
-	if k := cfg.SSH; k != nil {
-		st.SSH = &CredStatus{Problem: s.Creds.Problems["ssh"], Public: k.Public}
-		if check && s.SSHCheck != nil {
-			if login, addr, err := s.SSHCheck(); err != nil {
+	if k := cfg.SSH(); k != nil {
+		st.SSH = &wire.CredStatus{Problem: s.creds.Problems["ssh"], Public: k.Public}
+		if check && s.sshCheck != nil {
+			if login, addr, err := s.sshCheck(); err != nil {
 				st.SSH.CheckError = err.Error()
 			} else {
 				st.SSH.Login, st.SSH.Addr = login, addr
 			}
 		}
 	}
-	if k := cfg.Signing; k != nil {
-		st.Signing = &CredStatus{Problem: s.Creds.Problems["signing"], Public: k.Public}
+	if k := cfg.Signing(); k != nil {
+		st.Signing = &wire.CredStatus{Problem: s.creds.Problems["signing"], Public: k.Public}
 	}
-	st.Policy = opChanges(cfg.Allow, cfg.Deny)
-	for _, r := range cfg.Repos {
+	st.Policy = opChanges(cfg.Allow(), cfg.Deny())
+	for _, r := range cfg.Repos() {
 		e := r.Match
 		if r.Access == "read" {
 			e += " (read)"

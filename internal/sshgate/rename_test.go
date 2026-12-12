@@ -13,8 +13,9 @@ import (
 	"testing"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/peer"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // The gate follows a rename or transfer only when the allowlist covers
@@ -33,7 +34,7 @@ func TestGateChecksBothNames(t *testing.T) {
 		"acme/moved": "acme/new",
 		"acme/rw":    "acme/ro",
 	}
-	s := &Server{
+	s := mustServer(t, Options{
 		Config: &config.Config{SSH: &config.Key{}, Repos: []config.Repo{
 			{Match: "acme/old"}, {Match: "acme/down"},
 			{Match: "acme/moved"}, {Match: "acme/new"},
@@ -45,21 +46,21 @@ func TestGateChecksBothNames(t *testing.T) {
 		// Nothing listens here, so a request that passes every check
 		// fails to reach GitHub.
 		Addrs: []string{"127.0.0.1:1"},
-		CurrentName: func(ctx context.Context, r github.Repo) (github.Repo, error) {
+		CurrentName: func(ctx context.Context, r gitref.Repo) (gitref.Repo, error) {
 			// The real lookup is an HTTP request, which fails at once on a
 			// context that's already done.
 			if err := ctx.Err(); err != nil {
-				return github.Repo{}, err
+				return gitref.Repo{}, err
 			}
 			if r.Name == "down" {
-				return github.Repo{}, errors.New("GitHub answered 502")
+				return gitref.Repo{}, errors.New("GitHub answered 502")
 			}
 			if to, ok := renamed[r.String()]; ok {
-				return github.ParseRepo(to)
+				return gitref.ParseRepo(to)
 			}
 			return r, nil
 		},
-	}
+	})
 	go s.Serve(ln)
 
 	ask := func(service, repo string) string {
@@ -68,7 +69,7 @@ func TestGateChecksBothNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		hdr, _ := json.Marshal(Header{Service: service, Repo: repo})
+		hdr, _ := json.Marshal(wire.SSHHeader{Service: service, Repo: repo})
 		c.Write(append(hdr, '\n'))
 		return stderr(t, c)
 	}

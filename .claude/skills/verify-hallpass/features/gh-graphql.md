@@ -73,7 +73,7 @@ IDs to repos, and filters text that bots would treat as a command.
   parse or "not found" error that isn't from hallpass. Extend
   `scripts/fakegithub/main.go` instead of reading that as a broker failure.
   `make GH=<new gh> corpus` writes
-  `internal/policy/testdata/gh-<version>-capture.jsonl` with the new gh's
+  `internal/apipolicy/testdata/gh-<version>-capture.jsonl` with the new gh's
   exact queries, each tagged with its command, to copy from. It overwrites
   that file, so don't rerun it on a version whose file also has
   `gh-matrix-corpus.py` lines.

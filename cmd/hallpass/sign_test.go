@@ -57,10 +57,13 @@ func TestGitSignsThroughBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	srv := &broker.Server{
+	srv, err := broker.NewServer(broker.Options{
 		Config: &config.Config{UIDs: []uint32{uint32(os.Getuid())}, Signing: &config.Key{Public: line}},
 		Creds:  broker.Creds{Signing: signer},
 		Log:    slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	go srv.Serve(ln)
 

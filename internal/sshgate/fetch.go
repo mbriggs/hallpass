@@ -6,14 +6,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/mbriggs/hallpass/internal/github"
-	"github.com/mbriggs/hallpass/internal/policy"
+	"github.com/mbriggs/hallpass/internal/gitpolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 )
+
+// parsePktLen parses a strict 4-hex-digit git pkt-line length header.
+func parsePktLen(hdr [4]byte) (int, error) {
+	n := 0
+	for _, b := range hdr {
+		var d int
+		switch {
+		case b >= '0' && b <= '9':
+			d = int(b - '0')
+		case b >= 'a' && b <= 'f':
+			d = int(b-'a') + 10
+		case b >= 'A' && b <= 'F':
+			d = int(b-'A') + 10
+		default:
+			return 0, errors.New("malformed pkt-line")
+		}
+		n = n<<4 | d
+	}
+	return n, nil
+}
 
 // noThin adds the no-thin capability to receive-pack's ref list, so the
 // client's pack carries every delta base itself and the broker can read
@@ -22,17 +42,25 @@ func noThin(adv []byte) []byte {
 	if len(adv) < 4 {
 		return adv
 	}
-	n, err := strconv.ParseUint(string(adv[:4]), 16, 16)
-	if err != nil || n <= 4 || int(n) > len(adv) {
+	n, err := parsePktLen([4]byte(adv[:4]))
+	if err != nil || n <= 4 || n > len(adv) {
 		return adv
 	}
 	line := adv[4:n]
-	nul := bytes.IndexByte(line, 0)
-	if nul < 0 || bytes.Contains(line[nul:], []byte(" no-thin")) {
+	_, rest, ok := bytes.Cut(line, []byte{0})
+	if !ok {
+		return adv
+	}
+	caps := bytes.Fields(bytes.TrimSuffix(rest, []byte("\n")))
+	if slices.ContainsFunc(caps, func(c []byte) bool { return bytes.Equal(c, []byte("no-thin")) }) {
 		return adv
 	}
 	body := bytes.TrimSuffix(line, []byte("\n"))
-	body = append(append([]byte{}, body...), []byte(" no-thin\n")...)
+	sep := " no-thin\n"
+	if len(caps) == 0 {
+		sep = "no-thin\n"
+	}
+	body = append(append([]byte{}, body...), sep...)
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "%04x", len(body)+4)
 	out.Write(body)
@@ -42,7 +70,7 @@ func noThin(adv []byte) []byte {
 
 // fetchTrees asks GitHub for commits and their trees, without blobs, with a
 // protocol v2 fetch over a new session on client.
-func fetchTrees(client *ssh.Client, repo github.Repo, commits []string) (map[string]policy.Object, error) {
+func fetchTrees(client *ssh.Client, repo gitref.Repo, commits []gitref.OID) (map[gitref.OID]gitpolicy.Object, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, err
@@ -58,7 +86,9 @@ func fetchTrees(client *ssh.Client, repo github.Repo, commits []string) (map[str
 	}
 	r := bufio.NewReader(stdout)
 
+	const maxFetchCaps = 1 << 20
 	caps := map[string]string{}
+	capBytes := 0
 	for {
 		line, kind, err := pkt(r)
 		if err != nil {
@@ -66,6 +96,10 @@ func fetchTrees(client *ssh.Client, repo github.Repo, commits []string) (map[str
 		}
 		if kind == flush {
 			break
+		}
+		capBytes += len(line) + 4
+		if capBytes > maxFetchCaps {
+			return nil, errors.New("GitHub's capability list is too large")
 		}
 		k, v, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), "=")
 		caps[k] = v
@@ -84,7 +118,7 @@ func fetchTrees(client *ssh.Client, repo github.Repo, commits []string) (map[str
 	put("deepen 1\n")
 	put("filter blob:none\n")
 	for _, c := range commits {
-		put("want " + c + "\n")
+		put("want " + c.String() + "\n")
 	}
 	put("done\n")
 	req.WriteString("0000")
@@ -98,18 +132,18 @@ func fetchTrees(client *ssh.Client, repo github.Repo, commits []string) (map[str
 	// so only what it keeps stays in memory.
 	pr, pw := io.Pipe()
 	type result struct {
-		p   *policy.Pack
+		p   *gitpolicy.Pack
 		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		p, err := policy.ReadPack(pr)
+		p, err := gitpolicy.ReadPack(pr)
 		// Take whatever follows, so the loop below never blocks on a
 		// reader that has stopped.
 		_, _ = io.Copy(io.Discard, pr)
 		done <- result{p, err}
 	}()
-	fail := func(err error) (map[string]policy.Object, error) {
+	fail := func(err error) (map[gitref.OID]gitpolicy.Object, error) {
 		pw.CloseWithError(err)
 		<-done
 		return nil, err
@@ -159,16 +193,16 @@ func pkt(r io.Reader) ([]byte, int, error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, 0, err
 	}
-	n, err := strconv.ParseUint(string(hdr[:]), 16, 16)
+	n, err := parsePktLen(hdr)
 	if err != nil {
-		return nil, 0, errors.New("malformed pkt-line")
+		return nil, 0, err
 	}
 	switch {
 	case n == 0:
 		return nil, flush, nil
 	case n == 1:
 		return nil, delim, nil
-	case n < 4:
+	case n < 4 || n > 65520:
 		return nil, 0, errors.New("malformed pkt-line")
 	}
 	buf := make([]byte, n-4)

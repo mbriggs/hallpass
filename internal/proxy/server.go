@@ -7,10 +7,12 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,24 +21,93 @@ import (
 	"github.com/mbriggs/hallpass/internal/peer"
 )
 
-// Server serves the gh socket.
-type Server struct {
+// Options configures the gh HTTP proxy server.
+type Options struct {
 	Config *config.Config
-	Token  string
-	Log    *slog.Logger
-	// Permitted decides which peers may use the broker.
+	// Token is the GitHub API token, copied into an owned slice wiped by Close.
+	Token []byte
+	Log   *slog.Logger
+	// Permitted decides which peers may use the broker. Nil refuses all peers.
 	Permitted func(peer.Peer) bool
 	// Upstream sends requests to GitHub. Nil uses a client that never
 	// follows redirects, so the token never goes anywhere GitHub points.
 	Upstream *http.Client
-	// bodyWait bounds how long a client may take to send a request's
-	// body, so one that never sends it can't hold a handler. Zero is 30
-	// seconds; tests set less.
-	bodyWait time.Duration
+	// BodyWait bounds how long a client may take to send a request's
+	// body, so one that never sends it can't hold a handler. Zero is 30s.
+	BodyWait time.Duration
+}
+
+// Server serves the gh socket.
+type Server struct {
+	cfg       *config.Snapshot
+	tokenMu   sync.RWMutex
+	token     []byte
+	log       *slog.Logger
+	permitted func(peer.Peer) bool
+	upstream  *http.Client
+	storage   *http.Client
+	bodyWait  time.Duration
 
 	mu            sync.Mutex
 	rateRemaining int
 	rateReset     time.Time
+}
+
+// NewServer constructs a gh proxy server from opts.
+func NewServer(opts Options) (*Server, error) {
+	if opts.Config == nil {
+		return nil, errors.New("proxy: config is required")
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	permitted := opts.Permitted
+	if permitted == nil {
+		permitted = func(peer.Peer) bool { return false }
+	}
+	upstream := opts.Upstream
+	if upstream == nil {
+		upstream = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	bodyWait := opts.BodyWait
+	if bodyWait <= 0 {
+		bodyWait = 30 * time.Second
+	}
+	return &Server{
+		cfg:       opts.Config.Snapshot(),
+		token:     slices.Clone(opts.Token),
+		log:       log,
+		permitted: permitted,
+		upstream:  upstream,
+		storage: &http.Client{
+			Timeout:       10 * time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		bodyWait: bodyWait,
+	}, nil
+}
+
+// Close wipes the server's in-memory token bytes.
+func (s *Server) Close() {
+	s.tokenMu.Lock()
+	clear(s.token)
+	s.token = nil
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) hasToken() bool {
+	s.tokenMu.RLock()
+	defer s.tokenMu.RUnlock()
+	return len(s.token) > 0
+}
+
+func (s *Server) authHeader() string {
+	s.tokenMu.RLock()
+	defer s.tokenMu.RUnlock()
+	return "token " + string(s.token)
 }
 
 type ctxKey struct{}
@@ -44,15 +115,6 @@ type ctxKey struct{}
 func peerFrom(ctx context.Context) peer.Peer {
 	p, _ := ctx.Value(ctxKey{}).(peer.Peer)
 	return p
-}
-
-func (s *Server) upstream() *http.Client {
-	if s.Upstream != nil {
-		return s.Upstream
-	}
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 }
 
 func (s *Server) httpServer(h http.Handler) *http.Server {

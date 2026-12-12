@@ -15,6 +15,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/peer"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // A redirect is followed only to another repo's info/refs on the same
@@ -62,13 +63,13 @@ func TestAnonymousFetchesHaveTheirOwnCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	s := &Server{
+	s := mustServer(t, Options{
 		Config:    &config.Config{},
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(peer.Peer) bool { return true },
 		GitURL:    gh.URL,
-		limits:    limits{conns: 4, anonymous: 1},
-	}
+		Limits:    Limits{Conns: 4, Anonymous: 1},
+	})
 	go s.Serve(ln)
 	fetch := func() net.Conn {
 		c, err := net.Dial("unix", sock)
@@ -76,7 +77,7 @@ func TestAnonymousFetchesHaveTheirOwnCap(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { c.Close() })
-		hdr, _ := json.Marshal(Header{Service: "git-upload-pack", Repo: "octo/public", GitProtocol: "version=2"})
+		hdr, _ := json.Marshal(wire.SSHHeader{Service: "git-upload-pack", Repo: "octo/public", GitProtocol: "version=2"})
 		c.Write(append(hdr, '\n'))
 		return c
 	}

@@ -35,9 +35,10 @@ $(GOLANGCI_LINT):
 # make test. A failing input lands in the package's testdata/fuzz/; commit
 # it with the fix so the seeds keep it.
 FUZZTIME ?= 30s
-FUZZ_TARGETS := policy:FuzzReadPush policy:FuzzReadPack policy:FuzzWorkflowChanges \
-  policy:FuzzApplyDelta policy:FuzzGraphQLReprint policy:FuzzCodeSearchRepo policy:FuzzReportStatus \
-  github:FuzzParseRepo audit:FuzzParse sshgate:FuzzCopyRequest sshgate:FuzzReadCapabilities
+FUZZ_TARGETS := gitpolicy:FuzzReadPush gitpolicy:FuzzReadPack gitpolicy:FuzzWorkflowChanges \
+  gitpolicy:FuzzApplyDelta gitpolicy:FuzzReportStatus \
+  apipolicy:FuzzGraphQLReprint apipolicy:FuzzCodeSearchRepo \
+  gitref:FuzzParseRepo audit:FuzzParse sshgate:FuzzCopyRequest sshgate:FuzzReadCapabilities
 fuzz:
 	for t in $(FUZZ_TARGETS); do \
 	  go test -run '^$$' -fuzz "^$${t#*:}$$" -fuzztime $(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
@@ -61,12 +62,14 @@ fuzz:
 #                   flip an allow or a deny, are off by default.
 GREMLINS_VERSION := v0.6.0
 GREMLINS := bin/gremlins-$(GREMLINS_VERSION)
-PKG ?= ./internal/policy
+PKG ?= ./internal/apipolicy ./internal/gitpolicy
 mutate: $(GREMLINS)
 	mkdir -p tmp
-	GOFLAGS=-count=1 $(GREMLINS) unleash --integration --coverpkg $(PKG) --timeout-coefficient 10 \
-	  --invert-logical --invert-loopctrl -S lct \
-	  -o tmp/mutate-$(subst /,_,$(patsubst ./%,%,$(PKG))).json $(PKG)
+	for p in $(PKG); do \
+	  out="tmp/mutate-$$(echo "$$p" | sed 's|^\./||; s|/|_|g').json"; \
+	  GOFLAGS=-count=1 $(GREMLINS) unleash --integration --coverpkg "$$p" --timeout-coefficient 10 \
+	    --invert-logical --invert-loopctrl -S lct -o "$$out" "$$p" || exit 1; \
+	done
 
 $(GREMLINS):
 	GOBIN=$(abspath tmp/gremlins) go install github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
@@ -76,7 +79,7 @@ $(GREMLINS):
 # the new fields to review, then checks the policy tables still match it.
 schema:
 	go run ./tools/ghschema
-	go test -count=1 ./internal/policy/
+	go test -count=1 ./internal/apipolicy/
 
 # Builds, then copies the binary into /opt/hallpass/bin and starts the broker.
 # Refuses in a lane: the live broker runs main, installed from the primary

@@ -13,7 +13,7 @@ feature_rest() {
   check 0 octo/public 'gh api repos/octo/public --jq .full_name'
   fake_has '"path":"/api/repos/octo/public","auth":"none"'
   fake_lacks token-ok
-  broker_has 'route="GET /repos/octo/public (anonymous)"'
+  broker_has '"route":"GET /repos/octo/public (anonymous)"'
 
   case_ rest-readonly
   check fail 'agents may only read acme/readonly' 'gh api -X POST repos/acme/readonly/issues -f title=x'
@@ -49,7 +49,7 @@ feature_rest() {
   case_ rest-code-search
   check 0 'acme/widgets:src/widget0.go' 'gh search code --repo acme/widgets widget'
   fake_has '"path":"/api/search/code","query":"page=1\u0026per_page=30\u0026q=widget+repo%3Aacme%2Fwidgets","auth":"token-ok"'
-  broker_has 'repo=acme/widgets route="GET /search/code"'
+  broker_has '"repo":"acme/widgets","route":"GET /search/code"'
 
   case_ rest-code-search-read-entry
   check 0 'acme/readonly:src/widget0.go' 'gh search code --repo acme/readonly widget'
@@ -87,7 +87,7 @@ feature_rest() {
   case_ rest-code-search-other-repo-answer
   check fail 'with a result from another repo, so hallpass refused the whole answer' 'gh search code --repo acme/widgets leak'
   fake_has '"path":"/api/search/code"'
-  broker_has 'msg=refused'
+  broker_has '"msg":"refused"'
 
   # Code search's limit is 10 a minute. Running out of it is GitHub's to
   # report, and doesn't make the broker hold back the hourly reserve.

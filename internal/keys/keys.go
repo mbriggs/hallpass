@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 )
 
@@ -127,16 +126,6 @@ func DefaultBackend() string {
 		return "sealed"
 	}
 	return "file"
-}
-
-// Split separates a config reference like "tpm:/var/lib/hallpass/x" into
-// its backend and path.
-func Split(ref string) (backend, path string, err error) {
-	backend, path, ok := strings.Cut(ref, ":")
-	if !ok || (backend != "tpm" && backend != "sealed" && backend != "file") || !strings.HasPrefix(path, "/") {
-		return "", "", fmt.Errorf("want tpm:/path, sealed:/path, or file:/path, got %q", ref)
-	}
-	return backend, path, nil
 }
 
 // writePrivate creates path, which must not exist yet. Root writes keys into

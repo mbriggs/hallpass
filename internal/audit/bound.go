@@ -1,14 +1,15 @@
 package audit
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"unicode/utf8"
 )
 
-// MaxAttr is the most bytes one attr's value takes in a log line, quotes
-// and escapes included.
+// MaxAttr is the most bytes one attr's JSON value may take in a log line,
+// quotes and escapes included.
 //
 // A client decides how long some values are: a refusal's reason quotes the
 // path and query it sent, and its process chain and refs are its own. The
@@ -24,36 +25,122 @@ const MaxAttr = 2048
 const markRoom = 40
 
 // BoundAttr is the broker logger's ReplaceAttr. It cuts a value that would
-// take more than MaxAttr bytes in the line and says how much it left out.
-// Numbers, times, and the like are short and pass as they are.
+// take more than MaxAttr bytes in the JSONL line and says how much it left
+// out. Numbers, times, and short structured values pass as they are.
 func BoundAttr(_ []string, a slog.Attr) slog.Attr {
-	var s string
 	switch a.Value.Kind() {
 	case slog.KindString:
-		s = a.Value.String()
+		s := a.Value.String()
+		if jsonStringBytes(s) <= MaxAttr {
+			return a
+		}
+		return slog.String(a.Key, cutJSONString(s))
 	case slog.KindAny:
-		// As the text handler prints a slice or a map.
-		s = fmt.Sprintf("%+v", a.Value.Any())
+		v := a.Value.Any()
+		// Mirror slog.JSONHandler: non-Marshaler errors serialize via Error(),
+		// whereas json.Marshal often returns "{}" for unexported error structs.
+		if _, jm := v.(json.Marshaler); !jm {
+			if errVal, ok := v.(error); ok {
+				s := errVal.Error()
+				if jsonStringBytes(s) <= MaxAttr {
+					return a
+				}
+				return slog.String(a.Key, cutJSONString(s))
+			}
+		}
+		b, err := json.Marshal(v)
+		if err == nil {
+			if len(b) <= MaxAttr {
+				return a
+			}
+			if trimmed, ok := boundJSONArray(b); ok {
+				return slog.Any(a.Key, trimmed)
+			}
+			return slog.String(a.Key, cutJSONString(string(b)))
+		}
+		s := fmt.Sprintf("%+v", v)
+		if jsonStringBytes(s) <= MaxAttr {
+			return a
+		}
+		return slog.String(a.Key, cutJSONString(s))
 	default:
 		return a
 	}
-	// Quoting makes a byte at most four.
-	if len(s)*4+2 <= MaxAttr || len(strconv.Quote(s)) <= MaxAttr {
-		return a
+}
+
+// jsonStringBytes returns an upper bound on the bytes slog's JSONHandler writes
+// for s, quotes included.
+func jsonStringBytes(s string) int {
+	n := 2 // surrounding quotes
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		n += jsonRuneBytes(r, size)
+		i += size
 	}
+	return n
+}
+
+func jsonRuneBytes(r rune, size int) int {
+	if r == utf8.RuneError && size == 1 {
+		return 3 // invalid UTF-8 becomes U+FFFD
+	}
+	switch r {
+	case '"', '\\', '\n', '\r', '\t':
+		return 2
+	case '\u2028', '\u2029':
+		return 6
+	default:
+		if r < 0x20 {
+			return 6 // \u00XX
+		}
+		return size
+	}
+}
+
+func cutJSONString(s string) string {
 	n, room := 0, MaxAttr-2-markRoom
 	for n < len(s) {
 		r, size := utf8.DecodeRuneInString(s[n:])
-		// A byte that isn't UTF-8 is quoted as \xNN.
-		cost := 4
-		if r != utf8.RuneError || size > 1 {
-			cost = len(strconv.Quote(s[n:n+size])) - 2
-		}
+		cost := jsonRuneBytes(r, size)
 		if cost > room {
 			break
 		}
 		room -= cost
 		n += size
 	}
-	return slog.String(a.Key, s[:n]+fmt.Sprintf("...(%d more bytes)", len(s)-n))
+	return s[:n] + fmt.Sprintf("...(%d more bytes)", len(s)-n)
+}
+
+// boundJSONArray trims a marshaled JSON array to as many leading whole elements
+// as fit in MaxAttr bytes, preserving array structure for structured log readers.
+func boundJSONArray(b []byte) (json.RawMessage, bool) {
+	if len(b) == 0 || b[0] != '[' {
+		return nil, false
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(b, &elems); err != nil {
+		return nil, false
+	}
+	var out bytes.Buffer
+	out.WriteByte('[')
+	kept := 0
+	for _, el := range elems {
+		extra := len(el)
+		if kept > 0 {
+			extra++
+		}
+		if out.Len()+extra+1 > MaxAttr {
+			break
+		}
+		if kept > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(el)
+		kept++
+	}
+	if kept == 0 {
+		return nil, false
+	}
+	out.WriteByte(']')
+	return json.RawMessage(out.Bytes()), true
 }

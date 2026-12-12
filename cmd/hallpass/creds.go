@@ -19,6 +19,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/keys"
 	"github.com/mbriggs/hallpass/internal/system"
 )
@@ -201,19 +202,19 @@ func logout(args []string) error {
 // sameToken reports whether t stores token. A token that won't unseal
 // counts as different.
 func sameToken(t *config.Token, token string) bool {
-	b, p, err := keys.Split(t.Secret)
+	ref, err := gitref.ParseKeyRef(t.Secret)
 	if err != nil {
 		return false
 	}
-	secret, err := keys.Unseal(b, p)
+	secret, err := keys.Unseal(ref.Backend, ref.Path)
 	return err == nil && subtle.ConstantTimeCompare(secret, []byte(token)) == 1
 }
 
 func revokeStored(t *config.Token) {
-	b, p, err := keys.Split(t.Secret)
+	ref, err := gitref.ParseKeyRef(t.Secret)
 	if err == nil {
 		var secret []byte
-		if secret, err = keys.Unseal(b, p); err == nil {
+		if secret, err = keys.Unseal(ref.Backend, ref.Path); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			err = github.Revoke(ctx, httpClient, "https://api.github.com", string(secret))
@@ -372,7 +373,7 @@ func ownByService(path string) error {
 }
 
 func removeStored(ref string) {
-	if _, p, err := keys.Split(ref); err == nil && strings.HasPrefix(p, config.StateDir()+"/") {
-		_ = os.Remove(p)
+	if k, err := gitref.ParseKeyRef(ref); err == nil && strings.HasPrefix(k.Path, config.StateDir()+"/") {
+		_ = os.Remove(k.Path)
 	}
 }

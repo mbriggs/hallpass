@@ -27,7 +27,7 @@ import (
 	"github.com/vektah/gqlparser/v2/ast"
 )
 
-const embedded = "internal/policy/schema/github.graphql"
+const embedded = "internal/apipolicy/schema/github.graphql"
 
 func main() {
 	url := flag.String("url", "https://docs.github.com/public/fpt/schema.docs.graphql", "where GitHub publishes the schema")
@@ -62,7 +62,7 @@ func main() {
 	if err := os.WriteFile(embedded, newSDL, 0o644); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("\nWrote %s. Run go test ./internal/policy before committing.\n", embedded)
+	fmt.Printf("\nWrote %s. Run go test ./internal/apipolicy before committing.\n", embedded)
 }
 
 func fetch(url string) ([]byte, error) {
@@ -125,7 +125,7 @@ func report(oldS, newS *ast.Schema) {
 			}
 		}
 	}
-	section("New scalar fields. Agents can read these in an allowed repo, so check none is a secret (add it to deniedFields in internal/policy/graphql.go if it is)", readable)
+	section("New scalar fields. Agents can read these in an allowed repo, so check none is a secret (add it to deniedFields in internal/apipolicy/graphql.go if it is)", readable)
 	section("New object fields. Check where each leads: agents read it in full unless it reaches a repo, an account, a project, or a type with a repository field, which get identity fields unless sameRepo lists the edge", edges)
 	section("New query roots. Refused unless ClassifyGraphQL allows them", roots)
 	section("New mutations. Refused unless the mutations table lists them", mutations)

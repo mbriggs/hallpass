@@ -17,10 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/apipolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
-	"github.com/mbriggs/hallpass/internal/policy"
 )
 
 // rateReserve is how many API requests an hour hallpass leaves for the user's
@@ -38,7 +37,7 @@ func (s *Server) ServeGH(ln net.Listener) error {
 
 func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	p := peerFrom(r.Context())
-	log := s.Log.With("via", "gh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
+	log := s.log.With("via", "gh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
 	graphql := r.Method == http.MethodPost && r.RequestURI == "/graphql"
 	refuse := func(status int, msg string) {
 		log.Warn("refused", "reason", msg)
@@ -54,7 +53,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
-	case !s.Permitted(p):
+	case !s.permitted(p):
 		// Close the connection, so another user on the machine can't
 		// keep connections open on the broker.
 		w.Header().Set("Connection", "close")
@@ -68,7 +67,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	// reads don't need it.
 	tokenReady := func() bool {
 		switch {
-		case s.Token == "":
+		case !s.hasToken():
 			refuse(http.StatusServiceUnavailable, "this machine has no GitHub token. Get one: sudo /opt/hallpass/bin/hallpass login")
 			return false
 		case s.rateLow():
@@ -79,12 +78,8 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only the body read gets a deadline. A server-wide ReadTimeout would
 	// also cancel long log and artifact downloads.
-	wait := s.bodyWait
-	if wait == 0 {
-		wait = 30 * time.Second
-	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(wait))
+	_ = rc.SetReadDeadline(time.Now().Add(s.bodyWait))
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20+1))
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		// Close, rather than wait for the rest of a body that isn't coming.
@@ -99,7 +94,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var path string
-	var repo *github.Repo
+	var repo *gitref.Repo
 	var upBody []byte
 	var follow bool
 	var strip []string
@@ -108,7 +103,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 		if !tokenReady() {
 			return
 		}
-		g, err := policy.ClassifyGraphQL(body, s.Config.Grants())
+		g, err := apipolicy.ClassifyGraphQL(body, s.cfg.Grants())
 		if err != nil {
 			refuse(http.StatusForbidden, err.Error())
 			return
@@ -124,82 +119,116 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 		}
 		path, upBody = "/graphql", g.Body
 	} else {
-		rest, err := policy.ClassifyREST(r.Method, r.RequestURI, body, s.Config.Grants())
+		dec, err := apipolicy.ClassifyREST(r.Method, r.RequestURI, body, s.cfg.Grants())
 		if err != nil {
 			refuse(http.StatusForbidden, err.Error())
 			return
 		}
-		var rule config.Rule
-		listed := false
-		if rest.Repo != nil {
-			log = log.With("repo", rest.Repo.String())
-			rule, listed = s.Config.Allowed(*rest.Repo)
-		}
-		if len(rest.SearchRepos) > 1 {
-			for _, r := range rest.SearchRepos {
-				if _, ok := s.Config.Allowed(r); !ok {
-					refuse(http.StatusForbidden, r.String()+" isn't in hallpass's allowlist")
+		var up apipolicy.Upstream
+		switch d := dec.(type) {
+		case apipolicy.AccountRead:
+			log = log.With("route", d.Route())
+			if !tokenReady() {
+				return
+			}
+			up = d.Upstream
+		case apipolicy.AnonymousRead:
+			why := d.Why
+			if d.Repo != nil {
+				log = log.With("repo", d.Repo.String())
+				if _, listed := s.cfg.Allowed(*d.Repo); !listed {
+					why = d.Repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + d.Repo.String()
+				}
+			}
+			log = log.With("route", d.Route())
+			s.serveAnonymous(w, r, d.Path, d.Repo, why, log, refuse)
+			return
+		case apipolicy.RepoRead:
+			log = log.With("repo", d.Repo.String())
+			if _, listed := s.cfg.Allowed(d.Repo); !listed {
+				why := d.Repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + d.Repo.String()
+				if d.NeedsToken {
+					refuse(http.StatusForbidden, why)
+					return
+				}
+				log = log.With("route", "GET "+d.Upstream.Path+" (anonymous)")
+				s.serveAnonymous(w, r, d.Upstream.Path, &d.Repo, why, log, refuse)
+				return
+			}
+			log = log.With("route", d.Route())
+			if !tokenReady() {
+				return
+			}
+			repo = &d.Repo
+			up = d.Upstream
+		case apipolicy.MultiRepoSearch:
+			log = log.With("repo", d.Repos[0].String())
+			for _, sr := range d.Repos {
+				if _, ok := s.cfg.Allowed(sr); !ok {
+					refuse(http.StatusForbidden, sr.String()+" isn't in hallpass's allowlist")
 					return
 				}
 			}
-			log = log.With("repos", joinRepos(rest.SearchRepos))
-		}
-		if rest.Repo != nil && !listed {
-			why := rest.Repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + rest.Repo.String()
-			if rest.Write || rest.NeedsToken {
+			log = log.With("repos", joinRepos(d.Repos), "route", d.Route())
+			if !tokenReady() {
+				return
+			}
+			repo = &d.Repos[0]
+			up = d.Upstream
+		case apipolicy.RepoWrite:
+			log = log.With("repo", d.Repo.String())
+			rule, listed := s.cfg.Allowed(d.Repo)
+			if !listed {
+				why := d.Repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + d.Repo.String()
 				refuse(http.StatusForbidden, why)
 				return
 			}
-			if !rest.Anonymous {
-				rest.Route = "GET " + rest.Path + " (anonymous)"
-			}
-			rest.Anonymous, rest.Why = true, why
-		}
-		log = log.With("route", rest.Route)
-		if rest.Anonymous {
-			s.serveAnonymous(w, r, rest, log, refuse)
-			return
-		}
-		if !tokenReady() {
-			return
-		}
-		if rest.Repo != nil {
-			if rest.Write && !rule.Write {
-				refuse(http.StatusForbidden, "agents may only read "+rest.Repo.String())
+			log = log.With("route", d.Route())
+			if !tokenReady() {
 				return
 			}
-			if rest.Authored != "" {
-				ok, isPR, err := s.authored(r.Context(), rest.Authored)
+			if !rule.Write {
+				refuse(http.StatusForbidden, "agents may only read "+d.Repo.String())
+				return
+			}
+			ops := slices.Clone(d.Ops)
+			if d.Authored != "" {
+				ok, isPR, err := s.authored(r.Context(), d.Authored)
 				switch {
 				case err != nil:
 					refuse(http.StatusBadGateway, "couldn't check who wrote it: "+err.Error())
 					return
-				case !ok && (isPR || !slices.Contains(rest.Ops, op.IssueEdit) || !rule.Ops.Has(op.IssueOthers)):
+				case !ok && (isPR || !slices.Contains(ops, op.IssueEdit) || !rule.Ops.Has(op.IssueOthers)):
 					refuse(http.StatusForbidden, "agents may only change PRs, issues, and comments you wrote")
 					return
 				case isPR:
 					// GitHub serves PRs on the issues routes too, and editing
 					// one there is pr.edit.
-					for i, o := range rest.Ops {
+					for i, o := range ops {
 						if o == op.IssueEdit {
-							rest.Ops[i] = op.PREdit
+							ops[i] = op.PREdit
 						}
 					}
 				}
 			}
-			if err := policy.CheckOps(rest.Ops, rule.Ops, *rest.Repo); err != nil {
+			if err := apipolicy.CheckOps(ops, rule.Ops, d.Repo); err != nil {
 				refuse(http.StatusForbidden, err.Error())
 				return
 			}
+			repo = &d.Repo
+			up = d.Upstream
+		default:
+			refuse(http.StatusInternalServerError, "unexpected classifier decision")
+			return
 		}
-		path, repo, upBody, follow, strip, answer = rest.Path, rest.Repo, rest.Body, rest.Follow, rest.Strip, rest.Answer
+		path, upBody, follow, strip, answer = up.Path, up.Body, up.Follow, up.Strip, up.Answer
 	}
 
 	var rd io.Reader = http.NoBody
 	if upBody != nil {
 		rd = bytes.NewReader(upBody)
 	}
-	up, err := http.NewRequestWithContext(r.Context(), r.Method, s.Config.API()+path, rd)
+	up, err := http.NewRequestWithContext(r.Context(), r.Method, s.cfg.API()+path, rd)
 	if err != nil {
 		refuse(http.StatusInternalServerError, err.Error())
 		return
@@ -213,8 +242,8 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	if upBody != nil {
 		up.Header.Set("Content-Type", "application/json")
 	}
-	up.Header.Set("Authorization", "token "+s.Token)
-	resp, err := s.upstream().Do(up)
+	up.Header.Set("Authorization", s.authHeader())
+	resp, err := s.upstream.Do(up)
 	if err != nil {
 		refuse(http.StatusBadGateway, "couldn't reach GitHub: "+err.Error())
 		return
@@ -281,13 +310,13 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 
 // serveAnonymous sends a read hallpass doesn't cover to GitHub without the
 // token, so GitHub shows only what anyone could fetch. When GitHub won't show
-// it, or the policy denies anonymous reads, gh gets rest.Why.
-func (s *Server) serveAnonymous(w http.ResponseWriter, r *http.Request, rest *policy.REST, log *slog.Logger, refuse func(int, string)) {
-	if !s.Config.Anonymous(rest.Repo) {
-		refuse(http.StatusForbidden, rest.Why)
+// it, or the policy denies anonymous reads, gh gets why.
+func (s *Server) serveAnonymous(w http.ResponseWriter, r *http.Request, path string, repo *gitref.Repo, why string, log *slog.Logger, refuse func(int, string)) {
+	if !s.cfg.Anonymous(repo) {
+		refuse(http.StatusForbidden, why)
 		return
 	}
-	up, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.Config.API()+rest.Path, nil)
+	up, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.cfg.API()+path, nil)
 	if err != nil {
 		refuse(http.StatusInternalServerError, err.Error())
 		return
@@ -295,7 +324,7 @@ func (s *Server) serveAnonymous(w http.ResponseWriter, r *http.Request, rest *po
 	copyHeaders(up.Header, r.Header, "Accept", "User-Agent", "X-GitHub-Api-Version", "If-None-Match", "Time-Zone")
 	// No Authorization header, and no noteRate: the anonymous limit is the
 	// machine's address's, not the token's.
-	resp, err := s.upstream().Do(up)
+	resp, err := s.upstream.Do(up)
 	if err != nil {
 		refuse(http.StatusBadGateway, "couldn't reach GitHub: "+err.Error())
 		return
@@ -314,16 +343,16 @@ func (s *Server) serveAnonymous(w http.ResponseWriter, r *http.Request, rest *po
 	switch {
 	case resp.Header.Get("X-RateLimit-Remaining") == "0" && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests):
 		reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
-		refuse(http.StatusTooManyRequests, "GitHub's limit on requests without a token is used up until "+time.Unix(reset, 0).Format("15:04")+". "+rest.Why)
+		refuse(http.StatusTooManyRequests, "GitHub's limit on requests without a token is used up until "+time.Unix(reset, 0).Format("15:04")+". "+why)
 		return
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
-		refuse(http.StatusForbidden, "Without a token, GitHub answered "+resp.Status+". "+rest.Why)
+		refuse(http.StatusForbidden, "Without a token, GitHub answered "+resp.Status+". "+why)
 		return
 	}
 	copyHeaders(w.Header(), resp.Header, "Content-Type", "Content-Encoding", "ETag", "Last-Modified", "Link",
 		"X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Used", "X-RateLimit-Resource",
 		"X-GitHub-Request-Id", "Retry-After")
-	s.repoLinks(w.Header(), rest.Repo)
+	s.repoLinks(w.Header(), repo)
 	w.WriteHeader(resp.StatusCode)
 	flushCopy(w, w, resp.Body)
 	log.Info("allowed", "status", resp.StatusCode)
@@ -338,12 +367,12 @@ var linkURL = regexp.MustCompile(`<([^>]*)>`)
 // repo and sends without the token. Under /repos/OWNER/NAME instead, the
 // next page is classified and checked like the first. Other links, and the
 // rest of the header, stay as GitHub sent them.
-func (s *Server) repoLinks(h http.Header, repo *github.Repo) {
+func (s *Server) repoLinks(h http.Header, repo *gitref.Repo) {
 	links := h.Values("Link")
 	if repo == nil || len(links) == 0 {
 		return
 	}
-	api := s.Config.API()
+	api := s.cfg.API()
 	h.Del("Link")
 	for _, l := range links {
 		h.Add("Link", linkURL.ReplaceAllStringFunc(l, func(m string) string {
@@ -381,9 +410,9 @@ func stripKeys(v any, keys []string) {
 // returns the repos the request touches, for the audit log, and a refusal
 // message, or "". The repos are those it named and those its node IDs
 // resolved to, as far as the check got before refusing.
-func (s *Server) checkGraphQL(ctx context.Context, g *policy.GraphQL) ([]github.Repo, string) {
-	allowed := func(repo github.Repo) (bool, op.Set, bool) {
-		rule, ok := s.Config.Allowed(repo)
+func (s *Server) checkGraphQL(ctx context.Context, g *apipolicy.GraphQL) ([]gitref.Repo, string) {
+	allowed := func(repo gitref.Repo) (bool, op.Set, bool) {
+		rule, ok := s.cfg.Allowed(repo)
 		return rule.Write, rule.Ops, ok
 	}
 	repos := slices.Clone(g.Repos)
@@ -416,7 +445,7 @@ func (s *Server) checkGraphQL(ctx context.Context, g *policy.GraphQL) ([]github.
 		if !ok {
 			return repos, "couldn't find " + use.Where + " on GitHub"
 		}
-		if err := policy.CheckNode(use, n, allowed); err != nil {
+		if err := apipolicy.CheckNode(use, n, allowed); err != nil {
 			return repos, err.Error()
 		}
 	}
@@ -426,7 +455,7 @@ func (s *Server) checkGraphQL(ctx context.Context, g *policy.GraphQL) ([]github.
 // joinRepos writes the repos a request touches as one repo attr: each once,
 // in the order named, joined by commas. A repo name can't hold a comma, so
 // the reader splits on them.
-func joinRepos(repos []github.Repo) string {
+func joinRepos(repos []gitref.Repo) string {
 	var out []string
 	seen := map[string]bool{}
 	for _, r := range repos {
@@ -451,17 +480,17 @@ const resolveQuery = `query($ids:[ID!]!){nodes(ids:$ids){__typename
 // resolve asks GitHub which repo each node ID belongs to, its type, and
 // whether the token's user wrote it. It asks on every request: a cached
 // answer would outlive a repo transfer.
-func (s *Server) resolve(ctx context.Context, ids []string) (map[string]policy.Node, error) {
-	out := map[string]policy.Node{}
+func (s *Server) resolve(ctx context.Context, ids []string) (map[string]apipolicy.Node, error) {
+	out := map[string]apipolicy.Node{}
 	b, _ := json.Marshal(map[string]any{"query": resolveQuery, "variables": map[string]any{"ids": ids}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Config.API()+"/graphql", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.API()+"/graphql", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "token "+s.Token)
+	req.Header.Set("Authorization", s.authHeader())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "hallpass")
-	resp, err := s.upstream().Do(req)
+	resp, err := s.upstream.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -496,11 +525,11 @@ func (s *Server) resolve(ctx context.Context, ids []string) (map[string]policy.N
 		if n.Repository != nil {
 			owner = n.Repository.NameWithOwner
 		}
-		repo, err := github.ParseRepo(owner)
+		repo, err := gitref.ParseRepo(owner)
 		if err != nil {
 			continue
 		}
-		out[ids[i]] = policy.Node{Type: n.Typename, Repo: repo, Authored: n.ViewerDidAuthor} //nolint:gosec // the length check above makes len(ids) == len(r.Data.Nodes)
+		out[ids[i]] = apipolicy.Node{Type: n.Typename, Repo: repo, Authored: n.ViewerDidAuthor} //nolint:gosec // the length check above makes len(ids) == len(r.Data.Nodes)
 	}
 	return out, nil
 }
@@ -508,14 +537,14 @@ func (s *Server) resolve(ctx context.Context, ids []string) (map[string]policy.N
 // authored reports whether the token's user wrote the object at path, and
 // whether it's a PR, which GitHub also serves on the issues routes.
 func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Config.API()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.API()+path, nil)
 	if err != nil {
 		return false, false, err
 	}
-	req.Header.Set("Authorization", "token "+s.Token)
+	req.Header.Set("Authorization", s.authHeader())
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hallpass")
-	resp, err := s.upstream().Do(req)
+	resp, err := s.upstream.Do(req)
 	if err != nil {
 		return false, false, err
 	}
@@ -531,10 +560,7 @@ func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err 
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&obj); err != nil {
 		return false, false, err
 	}
-	login := ""
-	if s.Config.Token != nil {
-		login = s.Config.Token.Login
-	}
+	login := s.cfg.TokenLogin()
 	if login == "" || obj.User.Login == "" {
 		return false, false, errors.New("missing author or token login")
 	}
@@ -564,7 +590,7 @@ func (s *Server) followStorage(ctx context.Context, loc string) (*http.Response,
 	}
 	// The slash keeps out hosts that start with the API's, like
 	// api.github.com.evil.example and api.github.com@evil.example.
-	if !storageHost(u.Hostname()) && !strings.HasPrefix(loc, s.Config.API()+"/") {
+	if !storageHost(u.Hostname()) && !strings.HasPrefix(loc, s.cfg.API()+"/") {
 		return nil, errors.New("GitHub redirected to " + u.Hostname() + ", which hallpass doesn't follow")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc, nil)
@@ -573,7 +599,7 @@ func (s *Server) followStorage(ctx context.Context, loc string) (*http.Response,
 	}
 	req.Header.Set("User-Agent", "hallpass")
 	// A separate client, so the token can't follow.
-	return (&http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	return s.storage.Do(req)
 }
 
 func (s *Server) noteRate(resp *http.Response) {

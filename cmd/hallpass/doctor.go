@@ -16,11 +16,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/client"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/keys"
 	"github.com/mbriggs/hallpass/internal/system"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // doctor checks this machine's side: the broker answers, every git reads
@@ -40,7 +41,7 @@ type checkup struct {
 	out    io.Writer
 	failed int
 	cfg    *config.Config
-	st     *broker.Status
+	st     *wire.Status
 }
 
 func (d *checkup) okf(format string, a ...any) { fmt.Fprintf(d.out, "ok    "+format+"\n", a...) }
@@ -77,7 +78,7 @@ func (d *checkup) run() {
 }
 
 func (d *checkup) broker() bool {
-	resp, err := client.Ask(config.Socket("hallpass"), broker.Request{Op: "status"})
+	resp, err := client.Ask(config.Socket("hallpass"), wire.Request{Op: "status"})
 	if err != nil {
 		d.failf("rerun sudo "+system.Binary+" install, then check "+system.LogHint(), "the broker doesn't answer: %v", err)
 		return false
@@ -95,7 +96,7 @@ func (d *checkup) broker() bool {
 		}
 		c.Close()
 	}
-	for name, c := range map[string]*broker.CredStatus{"token": d.st.Token, "ssh key": d.st.SSH, "signing key": d.st.Signing} {
+	for name, c := range map[string]*wire.CredStatus{"token": d.st.Token, "ssh key": d.st.SSH, "signing key": d.st.Signing} {
 		if c != nil && c.Problem != "" {
 			d.failf("hallpass status explains; set the credential up again", "the %s didn't load: %s", name, c.Problem)
 		}
@@ -113,7 +114,7 @@ func (d *checkup) plainCredentials() {
 	if keys.DefaultBackend() == "file" {
 		return
 	}
-	plain := func(ref string) bool { b, _, err := keys.Split(ref); return err == nil && b == "file" }
+	plain := func(ref string) bool { k, err := gitref.ParseKeyRef(ref); return err == nil && k.Backend == "file" }
 	if t := d.cfg.Token; t != nil && plain(t.Secret) {
 		cmd := "login"
 		if t.Source == "pat" {

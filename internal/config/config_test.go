@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/apipolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
-	"github.com/mbriggs/hallpass/internal/policy"
 )
 
 func TestAllowed(t *testing.T) {
@@ -34,7 +34,7 @@ func TestAllowed(t *testing.T) {
 		{"other/repo", false, false},
 	}
 	for _, tc := range cases {
-		r, _ := github.ParseRepo(tc.repo)
+		r, _ := gitref.ParseRepo(tc.repo)
 		got, ok := c.Allowed(r)
 		if ok != tc.ok || got.Write != tc.write {
 			t.Errorf("Allowed(%s) = %+v, %v", tc.repo, got, ok)
@@ -42,13 +42,12 @@ func TestAllowed(t *testing.T) {
 	}
 }
 
-// A config written before via went away still loads.
-func TestLoadIgnoresVia(t *testing.T) {
+// Legacy repo.via was removed in v2 and is rejected as an unknown setting.
+func TestLoadRefusesLegacyVia(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hallpass.toml")
 	os.WriteFile(path, []byte("[[repo]]\nmatch = \"mbriggs/*\"\nvia = \"ssh\"\n"), 0o644)
-	c, err := Load(path)
-	if err != nil || len(c.Repos) != 1 {
-		t.Fatalf("Load = %+v, %v", c, err)
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "repo.via") {
+		t.Fatalf("Load = %v, want error naming repo.via", err)
 	}
 }
 
@@ -168,7 +167,7 @@ func TestPolicyLayers(t *testing.T) {
 		{"acme/api", op.PushDefault, false, "default"},
 	}
 	for _, tc := range cases {
-		r, _ := github.ParseRepo(tc.repo)
+		r, _ := gitref.ParseRepo(tc.repo)
 		ds, ok := c.Decide(r)
 		if !ok {
 			t.Fatalf("%s isn't covered", tc.repo)
@@ -207,7 +206,7 @@ func TestAPIGrants(t *testing.T) {
 	if !slices.Equal(c.Allow, in.Allow) || !slices.Equal(c.Repos[1].Deny, in.Repos[1].Deny) {
 		t.Fatalf("round trip: %+v", c)
 	}
-	if rule, _ := c.Allowed(github.Repo{Owner: "mbriggs", Name: "dots"}); !rule.Ops.Has(op.Labels) {
+	if rule, _ := c.Allowed(gitref.Repo{Owner: "mbriggs", Name: "dots"}); !rule.Ops.Has(op.Labels) {
 		t.Errorf("API grants disturbed the operations")
 	}
 	g := c.Grants()
@@ -224,7 +223,7 @@ func TestAPIGrants(t *testing.T) {
 		{"acme/site", "actions/runs/5/logs", false}, // exact deny of a built-in
 		{"acme/api", "actions/runs/5/logs", true},   // the built-in elsewhere
 	} {
-		_, err := policy.ClassifyREST("GET", "/repos/"+tc.repo+"/"+tc.path, nil, g)
+		_, err := apipolicy.ClassifyREST("GET", "/repos/"+tc.repo+"/"+tc.path, nil, g)
 		if tc.ok != (err == nil) {
 			t.Errorf("%s %s: err = %v", tc.repo, tc.path, err)
 		}
@@ -257,7 +256,7 @@ match = "mbriggs/*"
 		"acme/gadgets": {"scripts/deploy.sh", ".github/actions"},
 		"mbriggs/dots": {"scripts/deploy.sh"},
 	} {
-		r, _ := github.ParseRepo(repo)
+		r, _ := gitref.ParseRepo(repo)
 		if rule, _ := c.Allowed(r); !slices.Equal(rule.Paths, want) {
 			t.Errorf("%s: paths %v, want %v", repo, rule.Paths, want)
 		}
@@ -286,5 +285,75 @@ func TestProtectedPathsRefused(t *testing.T) {
 	ok := &Config{ProtectedPaths: []string{"CODEOWNERS", ".github/actions", "scripts/deploy.sh", "a b/c-d_e.f"}}
 	if err := ok.Validate(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestSnapshotIsolationAndParity(t *testing.T) {
+	c := &Config{
+		UIDs:              []uint32{1000},
+		ProtectedBranches: []string{"main", "release/*"},
+		ProtectedPaths:    []string{"scripts/deploy.sh"},
+		Allow:             []Grant{"pr.merge", "field:Repository.hasProjectsEnabled"},
+		Deny:              []Grant{"labels"},
+		Token:             &Token{Login: "octocat"},
+		Repos: []Repo{
+			{Match: "acme/*", Access: "read", Allow: []Grant{"read:deployments"}, Deny: []Grant{"anonymous"}, ProtectedPaths: []string{".github/actions"}},
+			{Match: "acme/widgets", Access: "write", Allow: []Grant{"labels"}, ProtectedPaths: []string{"CODEOWNERS"}},
+		},
+	}
+	snap := c.Snapshot()
+
+	for _, name := range []string{"acme/widgets", "acme/gadgets", "other/repo"} {
+		repo, _ := gitref.ParseRepo(name)
+		wantRule, wantOK := c.Allowed(repo)
+		gotRule, gotOK := snap.Allowed(repo)
+		if gotOK != wantOK || gotRule.Write != wantRule.Write || gotRule.Ops != wantRule.Ops || !slices.Equal(gotRule.Paths, wantRule.Paths) {
+			t.Errorf("%s: Snapshot.Allowed = (%+v, %v), want (%+v, %v)", name, gotRule, gotOK, wantRule, wantOK)
+		}
+		if got, want := snap.Anonymous(&repo), c.Anonymous(&repo); got != want {
+			t.Errorf("%s: Snapshot.Anonymous = %v, want %v", name, got, want)
+		}
+	}
+	if snap.Anonymous(nil) != c.Anonymous(nil) {
+		t.Errorf("global Anonymous mismatch")
+	}
+
+	// Mutating c after Snapshot must not alter the compiled snapshot.
+	c.UIDs[0] = 9999
+	c.ProtectedBranches[0] = "mutated"
+	c.Repos[1].Access = "read"
+	c.Repos = nil
+	c.Token.Login = "other"
+
+	widgets := gitref.Repo{Owner: "acme", Name: "widgets"}
+	rule, ok := snap.Allowed(widgets)
+	if !ok || !rule.Write || !rule.Ops.Has(op.Labels) || !rule.Ops.Has(op.PRMerge) {
+		t.Errorf("snapshot mutated after source Config changed: (%+v, %v)", rule, ok)
+	}
+	if !slices.Equal(snap.UIDs(), []uint32{1000}) || snap.TokenLogin() != "octocat" || !slices.Equal(snap.ProtectedBranches(), []string{"main", "release/*"}) {
+		t.Errorf("snapshot metadata mutated: uids=%v login=%q branches=%v", snap.UIDs(), snap.TokenLogin(), snap.ProtectedBranches())
+	}
+
+	// Mutating values returned by Snapshot accessors must not alter Snapshot state.
+	origPaths := slices.Clone(rule.Paths)
+	rule.Paths[0] = "tampered"
+	g := snap.Grants()
+	g.Fields["Repository.hasProjectsEnabled"] = false
+	g.Fields["Repository.injected"] = true
+	layers := g.Reads(widgets)
+	layers[1].Allow[0] = "tampered"
+	layers[0] = apipolicy.ReadLayer{From: "tampered"}
+
+	rule2, _ := snap.Allowed(widgets)
+	if !slices.Equal(rule2.Paths, origPaths) {
+		t.Errorf("Snapshot.Allowed exposed mutable Paths: got %v, want %v", rule2.Paths, origPaths)
+	}
+	g2 := snap.Grants()
+	if !g2.Fields["Repository.hasProjectsEnabled"] || g2.Fields["Repository.injected"] {
+		t.Errorf("Snapshot.Grants exposed mutable Fields: %v", g2.Fields)
+	}
+	layers2 := g2.Reads(widgets)
+	if layers2[0].From != "global" || !slices.Equal(layers2[1].Allow, []string{"deployments"}) {
+		t.Errorf("Snapshot.Grants().Reads exposed mutable layers: %+v", layers2)
 	}
 }

@@ -26,10 +26,11 @@ import (
 	"github.com/mbriggs/hallpass/internal/audit"
 	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
 	"github.com/mbriggs/hallpass/internal/peer"
 	"github.com/mbriggs/hallpass/internal/sshgate"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // fakeGitHubSSH runs real git-upload-pack and git-receive-pack over bare
@@ -234,15 +235,21 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 		t.Fatalf("the gate didn't log %s; it logged:\n%s", want, brokerLog.Bytes()[mark:])
 		return ""
 	}
-	gate := &sshgate.Server{
+	ledger := sshgate.OpenLedger("")
+	gateLog := slog.New(slog.NewJSONHandler(brokerLog, nil))
+	permitted := func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) }
+	gate, err := sshgate.NewServer(sshgate.Options{
 		Config:    gateConfig,
 		Signer:    key,
-		Ledger:    sshgate.OpenLedger(""),
+		Ledger:    ledger,
 		Spool:     spool,
-		Log:       slog.New(slog.NewTextHandler(brokerLog, nil)),
-		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
+		Log:       gateLog,
+		Permitted: permitted,
 		Addrs:     []string{addr},
 		HostKeys:  []string{hostKey},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	go gate.Serve(ln)
 
@@ -365,7 +372,7 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 		t.Errorf("acme/site main is %s, want %s", got, head)
 	}
 	// push.default governs the default branch, so the ledger leaves it out.
-	if tip := gate.Ledger.Tip(github.Repo{Owner: "acme", Name: "site"}, "main"); tip != "" {
+	if tip := ledger.Tip(gitref.Repo{Owner: "acme", Name: "site"}, "main"); !tip.IsZero() {
 		t.Errorf("the ledger recorded acme/site main at %s", tip)
 	}
 
@@ -374,20 +381,20 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 	os.WriteFile(filepath.Join(bare, "hooks", "update"), []byte("#!/bin/sh\ntest \"$1\" != refs/heads/agent/declined\n"), 0o755)
 	mark := len(brokerLog.Bytes())
 	refused("hook declined", "push", "origin", "HEAD:agent/taken", "HEAD:agent/declined")
-	partial := logAfter(mark, "msg=allowed")
+	partial := logAfter(mark, `"msg":"allowed"`)
 	mark = len(brokerLog.Bytes())
 	refused("hook declined", "push", "origin", "HEAD:agent/declined")
-	whole := logAfter(mark, "msg=allowed")
+	whole := logAfter(mark, `"msg":"allowed"`)
 	os.Remove(filepath.Join(bare, "hooks", "update"))
-	widgets := github.Repo{Owner: "acme", Name: "widgets"}
-	if gate.Ledger.Tip(widgets, "agent/taken") == "" || gate.Ledger.Tip(widgets, "agent/declined") != "" {
-		t.Errorf("ledger after a half-accepted push: %v", gate.Ledger.Branches(widgets))
+	widgets := gitref.Repo{Owner: "acme", Name: "widgets"}
+	if ledger.Tip(widgets, "agent/taken").IsZero() || !ledger.Tip(widgets, "agent/declined").IsZero() {
+		t.Errorf("ledger after a half-accepted push: %v", ledger.Branches(widgets))
 	}
-	declined := `rejected="[{\"ref\":\"refs/heads/agent/declined\",\"reason\":\"hook declined\"}]"`
+	declined := `"rejected":[{"ref":"refs/heads/agent/declined","reason":"hook declined"}]`
 	for _, c := range []struct{ name, log, line, shown string }{
-		{"partly rejected", partial, "level=WARN msg=pushed ",
+		{"partly rejected", partial, `"level":"WARN","msg":"pushed"`,
 			"pushed   ssh  acme/widgets  push refs/heads/agent/taken; GitHub rejected refs/heads/agent/declined: hook declined -> exit 0"},
-		{"wholly rejected", whole, "level=WARN msg=rejected ",
+		{"wholly rejected", whole, `"level":"WARN","msg":"rejected"`,
 			"rejected  ssh  acme/widgets  push, GitHub rejected refs/heads/agent/declined: hook declined -> exit 0"},
 	} {
 		if !strings.Contains(c.log, c.line) || !strings.Contains(c.log, declined) {
@@ -409,15 +416,15 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 	// or no default branch, still leaves a line.
 	mark = len(brokerLog.Bytes())
 	refused("couldn't read GitHub's ref list", "push", "https://github.com/acme/missing", "HEAD:agent/x")
-	if l := logAfter(mark, "msg=failed"); !strings.Contains(l, `level=WARN msg=failed via=ssh`) ||
-		!strings.Contains(l, `repo=acme/missing op=receive-pack reason="couldn't read GitHub's ref list: EOF"`) {
+	if l := logAfter(mark, `"msg":"failed"`); !strings.Contains(l, `"level":"WARN","msg":"failed","via":"ssh"`) ||
+		!strings.Contains(l, `"repo":"acme/missing","op":"receive-pack","reason":"couldn't read GitHub's ref list: EOF"`) {
 		t.Errorf("a push with no ref list logged:\n%s", l)
 	}
 	gitIn(bare, plain, "symbolic-ref", "HEAD", "refs/heads/nowhere")
 	mark = len(brokerLog.Bytes())
 	refused("couldn't check the default branch", "push", "origin", "HEAD:agent/x")
 	gitIn(bare, plain, "symbolic-ref", "HEAD", "refs/heads/main")
-	if l := logAfter(mark, "msg=failed"); !strings.Contains(l, `repo=acme/widgets op=receive-pack reason="couldn't check the default branch: `) {
+	if l := logAfter(mark, `"msg":"failed"`); !strings.Contains(l, `"repo":"acme/widgets","op":"receive-pack","reason":"couldn't check the default branch: `) {
 		t.Errorf("a push with no default branch logged:\n%s", l)
 	}
 
@@ -473,7 +480,11 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 		}
 	}
 	// ledger add hands the branch over as it is, and agents go on from there.
-	if err := gate.Ledger.Record(github.Repo{Owner: "acme", Name: "widgets"}, "agent/fix", pushedTo, "added by hand"); err != nil {
+	pushedOID, err := gitref.ParseOID(pushedTo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Record(gitref.Repo{Owner: "acme", Name: "widgets"}, "agent/fix", pushedOID, "added by hand"); err != nil {
 		t.Fatal(err)
 	}
 	ok("push", "-q", "--force", "origin", "HEAD:agent/fix")
@@ -519,21 +530,24 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 	sharedConfig := *gateConfig
 	sharedConfig.Repos = []config.Repo{{Match: "acme/widgets", Allow: []config.Grant{"push.mine"}}}
 	var checks, revokeAt atomic.Int32
-	gate2 := &sshgate.Server{
+	gate2, err := sshgate.NewServer(sshgate.Options{
 		Config: &sharedConfig,
-		OwnPR: func(_ context.Context, _ github.Repo, branch, tip string) bool {
+		OwnPR: func(_ context.Context, _ gitref.Repo, branch, tip string) bool {
 			if branch != "agent/reuse" {
 				return false
 			}
 			return checks.Add(1) != revokeAt.Load()
 		},
 		Signer:    key,
-		Ledger:    gate.Ledger,
+		Ledger:    ledger,
 		Spool:     small,
-		Log:       gate.Log,
-		Permitted: gate.Permitted,
-		Addrs:     gate.Addrs,
-		HostKeys:  gate.HostKeys,
+		Log:       gateLog,
+		Permitted: permitted,
+		Addrs:     []string{addr},
+		HostKeys:  []string{hostKey},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	go gate2.Serve(ln2)
 	env = append(env, "HALLPASS_RUN_DIR="+tmp2)
@@ -543,7 +557,7 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 	ok("commit", "-q", "--allow-empty", "-m", "extend a user PR")
 	ok("push", "-q", "origin", "HEAD:agent/reuse")
 	extended, _ := gitIn(work, env, "rev-parse", "HEAD")
-	if checks.Load() != 2 || gate.Ledger.Tip(widgets, "agent/reuse") == strings.TrimSpace(extended) {
+	if checks.Load() != 2 || ledger.Tip(widgets, "agent/reuse").String() == strings.TrimSpace(extended) {
 		t.Fatal("shared PR was not rechecked or acquired ledger ownership")
 	}
 	revokeAt.Store(checks.Load() + 2)
@@ -573,7 +587,7 @@ func TestGitOverSSHThroughBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Write([]byte(`{"service":"git-receive-pack","repo":"acme/widgets"}` + "\n"))
-	if _, _, err := sshgate.ReadFrame(c); err != nil {
+	if _, _, err := wire.ReadFrame(c); err != nil {
 		t.Fatal(err)
 	}
 	cmd := strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/agent/gone-away\x00report-status\n"

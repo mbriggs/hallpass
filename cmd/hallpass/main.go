@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,9 +25,11 @@ import (
 	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/client"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/peer"
 	"github.com/mbriggs/hallpass/internal/proxy"
 	"github.com/mbriggs/hallpass/internal/sshgate"
 	"github.com/mbriggs/hallpass/internal/system"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 var version = "dev"
@@ -168,24 +171,79 @@ func serve(args []string) error {
 	fs.Parse(args)
 
 	counts := new(audit.Counters)
-	log := slog.New(slog.NewMultiHandler(counts, slog.NewTextHandler(system.LogOutput(), &slog.HandlerOptions{ReplaceAttr: audit.BoundAttr})))
+	log := slog.New(slog.NewMultiHandler(counts, slog.NewJSONHandler(system.LogOutput(), &slog.HandlerOptions{ReplaceAttr: audit.BoundAttr})))
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
 	}
 	creds := broker.LoadCreds(cfg)
+	hasToken := len(creds.Token) > 0
 	for name, p := range creds.Problems {
 		log.Error("credential didn't load", "credential", name, "problem", p)
 	}
 	self, _ := os.Executable()
-	ctl := &broker.Server{Refusals: counts.Snapshot, Config: cfg, Creds: creds, Log: log, Version: version, Binary: fileHash(self)}
+	permitted := func(p peer.Peer) bool { return p.Permitted(cfg.UIDs) }
 
-	px := &proxy.Server{
+	px, err := proxy.NewServer(proxy.Options{
 		Config:    cfg,
 		Token:     creds.Token,
 		Log:       log,
-		Permitted: ctl.Permitted,
+		Permitted: permitted,
+	})
+	if err != nil {
+		creds.Close()
+		return err
 	}
+	defer px.Close()
+
+	// The spool is in the state dir because the Linux unit lets the broker
+	// write only there, and its private /tmp may be memory.
+	spoolDir := *stateDir + "/spool"
+	spool, err := sshgate.OpenSpool(spoolDir, sshgate.MaxSpool)
+	if err != nil {
+		log.Error("push spool didn't open; pushes that carry commits will be refused", "dir", spoolDir, "err", err)
+	}
+	gateOpts := sshgate.Options{
+		Config:    cfg,
+		Signer:    creds.SSH,
+		OwnPR:     px.OwnPR,
+		Ledger:    sshgate.OpenLedger(*stateDir + "/branches.jsonl"),
+		Spool:     spool,
+		Log:       log,
+		Permitted: permitted,
+		HostKeys:  cfg.SSHHostKeys,
+		GitURL:    cfg.GitURL,
+	}
+	if cfg.SSHAddr != "" {
+		gateOpts.Addrs = []string{cfg.SSHAddr}
+	}
+	if hasToken {
+		gateOpts.CurrentName = px.CurrentName
+	}
+	gate, err := sshgate.NewServer(gateOpts)
+	if err != nil {
+		creds.Close()
+		return err
+	}
+
+	ctlOpts := broker.Options{
+		Refusals: counts.Snapshot,
+		Config:   cfg,
+		Creds:    creds,
+		Log:      log,
+		Version:  version,
+		Binary:   fileHash(self),
+	}
+	if creds.SSH != nil {
+		ctlOpts.SSHCheck = gate.Check
+	}
+	ctl, err := broker.NewServer(ctlOpts)
+	// Both px and ctl hold their own cloned copies of the token bytes.
+	creds.Close()
+	if err != nil {
+		return err
+	}
+	defer ctl.Close()
 
 	var listeners []net.Listener
 	listen := func(name string) (net.Listener, error) {
@@ -195,6 +253,12 @@ func serve(args []string) error {
 		}
 		return ln, err
 	}
+	closeAll := sync.OnceFunc(func() {
+		for _, l := range listeners {
+			l.Close()
+		}
+	})
+	defer closeAll()
 	ctlLn, err := listen("hallpass")
 	if err != nil {
 		return err
@@ -207,47 +271,25 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The spool is in the state dir because the Linux unit lets the broker
-	// write only there, and its private /tmp may be memory.
-	spoolDir := *stateDir + "/spool"
-	spool, err := sshgate.OpenSpool(spoolDir, sshgate.MaxSpool)
-	if err != nil {
-		log.Error("push spool didn't open; pushes that carry commits will be refused", "dir", spoolDir, "err", err)
-	}
-	gate := &sshgate.Server{
-		Config:    cfg,
-		Signer:    creds.SSH,
-		OwnPR:     px.OwnPR,
-		Ledger:    sshgate.OpenLedger(*stateDir + "/branches.jsonl"),
-		Spool:     spool,
-		Log:       log,
-		Permitted: ctl.Permitted,
-		HostKeys:  cfg.SSHHostKeys,
-		GitURL:    cfg.GitURL,
-	}
-	if cfg.SSHAddr != "" {
-		gate.Addrs = []string{cfg.SSHAddr}
-	}
-	if creds.Token != "" {
-		gate.CurrentName = px.CurrentName
-	}
-	if creds.SSH != nil {
-		ctl.SSHCheck = gate.Check
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	go func() {
 		<-ctx.Done()
-		for _, l := range listeners {
-			l.Close()
-		}
+		closeAll()
 	}()
 	errs := make(chan error, 3)
 	go func() { errs <- gate.Serve(sshLn) }()
 	go func() { errs <- px.ServeGH(ghLn) }()
 	go func() { errs <- ctl.Serve(ctlLn) }()
-	log.Info("serving", "token", creds.Token != "", "ssh", creds.SSH != nil, "signing", creds.Signing != nil, "repos", len(cfg.Repos))
-	return <-errs
+	log.Info("serving", "token", hasToken, "ssh", creds.SSH != nil, "signing", creds.Signing != nil, "repos", len(cfg.Repos))
+	var firstErr error
+	for range 3 {
+		if err := <-errs; err != nil && firstErr == nil {
+			firstErr = err
+		}
+		closeAll()
+	}
+	return firstErr
 }
 
 func install(args []string) error {
@@ -311,7 +353,7 @@ func status(args []string) error {
 	fs.Parse(args)
 
 	socket := config.Socket("hallpass")
-	resp, err := client.Ask(socket, broker.Request{Op: "status", Check: *check})
+	resp, err := client.Ask(socket, wire.Request{Op: "status", Check: *check})
 	if err != nil {
 		return err
 	}
@@ -323,7 +365,7 @@ func status(args []string) error {
 	}
 	var failed []string
 	fmt.Printf("broker:   running at %s\n", socket)
-	line := func(name string, c *broker.CredStatus, describe func(*broker.CredStatus) string) {
+	line := func(name string, c *wire.CredStatus, describe func(*wire.CredStatus) string) {
 		switch {
 		case c == nil:
 			fmt.Printf("%-9s none\n", name+":")
@@ -337,7 +379,7 @@ func status(args []string) error {
 			fmt.Printf("%-9s %s\n", name+":", describe(c))
 		}
 	}
-	line("token", st.Token, func(c *broker.CredStatus) string {
+	line("token", st.Token, func(c *wire.CredStatus) string {
 		s := fmt.Sprintf("%s for %s", map[string]string{"pat": "classic PAT", "login": "device login"}[c.Source], c.Login)
 		if !c.Expires.IsZero() {
 			days := int(time.Until(c.Expires).Hours() / 24)
@@ -354,13 +396,13 @@ func status(args []string) error {
 		}
 		return s
 	})
-	line("ssh", st.SSH, func(c *broker.CredStatus) string {
+	line("ssh", st.SSH, func(c *wire.CredStatus) string {
 		if c.Login != "" {
 			return c.Public + "\n          GitHub accepts it for " + c.Login + " at " + c.Addr
 		}
 		return c.Public
 	})
-	line("signing", st.Signing, func(c *broker.CredStatus) string { return c.Public })
+	line("signing", st.Signing, func(c *wire.CredStatus) string { return c.Public })
 	if len(st.Repos) == 0 {
 		fmt.Printf("repos:    none allowed yet. Add some: sudo %s allow OWNER/REPO\n", system.Binary)
 	} else {

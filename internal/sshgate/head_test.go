@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mbriggs/hallpass/internal/policy"
+	"github.com/mbriggs/hallpass/internal/gitpolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 )
 
 func adv(lines ...string) []byte {
@@ -53,6 +54,8 @@ func TestNoThin(t *testing.T) {
 		{"adds", adv(id+" refs/heads/main\x00report-status side-band-64k", id+" refs/heads/dev"),
 			adv(id+" refs/heads/main\x00report-status side-band-64k no-thin", id+" refs/heads/dev")},
 		{"has it", adv(id + " refs/heads/main\x00report-status no-thin"), adv(id + " refs/heads/main\x00report-status no-thin")},
+		{"has it first", adv(id + " refs/heads/main\x00no-thin report-status"), adv(id + " refs/heads/main\x00no-thin report-status")},
+		{"prefix is not no-thin", adv(id + " refs/heads/main\x00report-status no-thin-extra"), adv(id + " refs/heads/main\x00report-status no-thin-extra no-thin")},
 		{"no capabilities", adv(id + " refs/heads/main"), adv(id + " refs/heads/main")},
 		{"only a flush", []byte("0000"), []byte("0000")},
 	}
@@ -66,31 +69,31 @@ func TestNoThin(t *testing.T) {
 func TestRefOID(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	list := adv(a+" refs/heads/main\x00report-status", b+" refs/heads/dev")
-	for ref, want := range map[string]string{"refs/heads/dev": b, "refs/heads/gone": ""} {
+	for ref, want := range map[string]gitref.OID{"refs/heads/dev": mustTestOID(b), "refs/heads/gone": gitref.ZeroOID} {
 		if got := refOID(list, ref); got != want {
-			t.Errorf("refOID(%s) = %q, want %q", ref, got, want)
+			t.Errorf("refOID(%s) = %s, want %s", ref, got, want)
 		}
 	}
 }
 
 func TestStale(t *testing.T) {
 	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	zero := strings.Repeat("0", 40)
+	oa, ob, oc, z := mustTestOID(a), mustTestOID(b), mustTestOID(c), gitref.ZeroOID
 	list := adv(a+" refs/heads/main\x00report-status", b+" refs/heads/dev")
-	push := policy.Push{Updates: []policy.RefUpdate{
-		{Old: b, New: c, Ref: "refs/heads/dev"},
-		{Old: zero, New: c, Ref: "refs/heads/new"},
-		{Old: a, New: zero, Ref: "refs/heads/main"},
+	push := gitpolicy.Push{Updates: []gitpolicy.RefUpdate{
+		{Old: ob, New: oc, Ref: "refs/heads/dev"},
+		{Old: z, New: oc, Ref: "refs/heads/new"},
+		{Old: oa, New: z, Ref: "refs/heads/main"},
 	}}
 	if got := stale(push, list); len(got) != 0 {
 		t.Errorf("commands that start from GitHub's commits were refused: %v", got)
 	}
-	push = policy.Push{Updates: []policy.RefUpdate{
-		{Old: c, New: a, Ref: "refs/heads/dev"},
-		{Old: c, New: zero, Ref: "refs/heads/main"},
-		{Old: zero, New: c, Ref: "refs/heads/dev2"},
-		{Old: zero, New: c, Ref: "refs/heads/main"},
-		{Old: c, New: zero, Ref: "refs/heads/gone"},
+	push = gitpolicy.Push{Updates: []gitpolicy.RefUpdate{
+		{Old: oc, New: oa, Ref: "refs/heads/dev"},
+		{Old: oc, New: z, Ref: "refs/heads/main"},
+		{Old: z, New: oc, Ref: "refs/heads/dev2"},
+		{Old: z, New: oc, Ref: "refs/heads/main"},
+		{Old: oc, New: z, Ref: "refs/heads/gone"},
 	}}
 	got := stale(push, list)
 	for ref, want := range map[string]string{
@@ -118,11 +121,20 @@ func TestReadAdvertisement(t *testing.T) {
 		{"0004" + longest + "0000", true},
 		{"0003" + "0000", false},
 		{"fff1" + strings.Repeat("x", 0xfff1-4) + "0000", false},
+		{" 0040000", false},
+		{"+0040000", false},
+		{"000g0000", false},
 	}
 	for _, c := range cases {
 		got, err := readAdvertisement(bufio.NewReader(strings.NewReader(c.in)))
 		if c.ok && (err != nil || string(got) != c.in) || !c.ok && err == nil {
 			t.Errorf("readAdvertisement(%.8q) = %.8q, %v", c.in, got, err)
 		}
+	}
+	// Aggregate size past 16 MiB must be refused rather than buffered without bound.
+	hugeLine := "fff0" + strings.Repeat("x", 0xfff0-4)
+	huge := strings.Repeat(hugeLine, 260) + "0000"
+	if _, err := readAdvertisement(bufio.NewReader(strings.NewReader(huge))); err == nil {
+		t.Error("readAdvertisement accepted an oversized ref list")
 	}
 }

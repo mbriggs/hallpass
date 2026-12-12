@@ -21,10 +21,10 @@ root=$(cd "$here/../.." && pwd)
 
 # Files the model describes. Keep in step with the skill's coverage table.
 covered=(
-  internal/policy/git.go
+  internal/gitpolicy/git.go
   internal/sshgate/ledger.go
   internal/sshgate/gate.go
-  internal/sshgate/ancestry.go
+  internal/gitpolicy/ancestry.go
   internal/proxy/ownership.go
   cmd/hallpass/ledger.go
   cmd/hallpass/main.go

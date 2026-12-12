@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -91,19 +90,39 @@ func TestSampleOutput(t *testing.T) {
 	}
 }
 
-// logLine builds a log line at second s, msg, and attrs.
-func logLine(s int, level, msg, attrs string) string {
-	return "time=" + time.Date(2026, 11, 10, 8, 0, s, 0, time.UTC).Format(time.RFC3339Nano) + " " +
-		"level=" + level + " msg=" + msg + " " + attrs + "\n"
+// logLine builds a JSONL log line at second s with level, msg, and key/value pairs.
+func logLine(s int, level, msg string, kv ...any) string {
+	var b bytes.Buffer
+	b.WriteString(`{"time":`)
+	ts, _ := json.Marshal(time.Date(2026, 11, 10, 8, 0, s, 0, time.UTC).Format(time.RFC3339Nano))
+	b.Write(ts)
+	b.WriteString(`,"level":`)
+	lv, _ := json.Marshal(level)
+	b.Write(lv)
+	b.WriteString(`,"msg":`)
+	mv, _ := json.Marshal(msg)
+	b.Write(mv)
+	for i := 0; i+1 < len(kv); i += 2 {
+		b.WriteByte(',')
+		kb, _ := json.Marshal(kv[i].(string))
+		b.Write(kb)
+		b.WriteByte(':')
+		vb, _ := json.Marshal(kv[i+1])
+		b.Write(vb)
+	}
+	b.WriteString("}\n")
+	return b.String()
 }
 
 // The quiet view may leave lines out and join lines, but never drop a
 // refusal or join two requests.
 func TestQuietView(t *testing.T) {
-	conn := func(pid string) string {
-		return "via=ssh uid=501 pid=" + pid + ` procs="hallpass < git" repo=acme/widgets op=receive-pack`
+	conn := func(pid int, extra ...any) []any {
+		return append([]any{"via", "ssh", "uid", 501, "pid", pid, "procs", "hallpass < git", "repo", "acme/widgets", "op", "receive-pack"}, extra...)
 	}
-	poll := `via=gh uid=501 pid=7 procs=gh graphql=node`
+	poll := func(extra ...any) []any {
+		return append([]any{"via", "gh", "uid", 501, "pid", 7, "procs", "gh", "graphql", "node"}, extra...)
+	}
 	for _, tc := range []struct {
 		name string
 		log  []string
@@ -111,37 +130,37 @@ func TestQuietView(t *testing.T) {
 	}{
 		{"routine status hidden, refused status kept",
 			[]string{
-				logLine(0, "INFO", "allowed", "uid=501 pid=1 procs=git op=status check=false"),
-				logLine(1, "WARN", "refused", `uid=502 pid=2 procs=git reason="uid not permitted"`),
-				logLine(2, "WARN", "refused", `uid=501 pid=3 procs=git op=sign reason="hallpass only signs unsigned git commits and tags"`),
+				logLine(0, "INFO", "allowed", "uid", 501, "pid", 1, "procs", "git", "op", "status", "check", false),
+				logLine(1, "WARN", "refused", "uid", 502, "pid", 2, "procs", "git", "reason", "uid not permitted"),
+				logLine(2, "WARN", "refused", "uid", 501, "pid", 3, "procs", "git", "op", "sign", "reason", "hallpass only signs unsigned git commits and tags"),
 			},
 			[]string{"refused  ctl: uid not permitted", "refused  ctl  sign: hallpass only signs"}},
 		{"a push folds",
 			[]string{
-				logLine(0, "INFO", "pushed", conn("1")+` refs="[refs/heads/a refs/heads/b]"`),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a", "refs/heads/b"})...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"pushed   ssh  acme/widgets  push refs/heads/a refs/heads/b -> exit 0"}},
 		{"a forwarded line folds into GitHub's answer, past another request",
 			[]string{
-				logLine(0, "INFO", "forwarded", conn("1")+" sent=[refs/heads/a:"+strings.Repeat("0", 40)+".."+strings.Repeat("1", 40)+"]"),
-				logLine(1, "INFO", "allowed", `via=gh uid=501 pid=9 procs=gh repo=acme/widgets route="GET pulls" status=200`),
-				logLine(2, "INFO", "pushed", conn("1")+" refs=[refs/heads/a]"),
-				logLine(2, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "INFO", "forwarded", conn(1, "sent", []string{"refs/heads/a:" + strings.Repeat("0", 40) + ".." + strings.Repeat("1", 40)})...),
+				logLine(1, "INFO", "allowed", "via", "gh", "uid", 501, "pid", 9, "procs", "gh", "repo", "acme/widgets", "route", "GET pulls", "status", 200),
+				logLine(2, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a"})...),
+				logLine(2, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"GET pulls -> 200", "pushed   ssh  acme/widgets  push refs/heads/a -> exit 0"}},
 		{"a forwarded push whose answer didn't arrive folds into the failure",
 			[]string{
-				logLine(0, "INFO", "forwarded", conn("1")+" sent=[refs/heads/a:"+strings.Repeat("0", 40)+".."+strings.Repeat("1", 40)+"]"),
-				logLine(2, "WARN", "failed", conn("1")+` reason="GitHub's answer to this push didn't arrive"`),
+				logLine(0, "INFO", "forwarded", conn(1, "sent", []string{"refs/heads/a:" + strings.Repeat("0", 40) + ".." + strings.Repeat("1", 40)})...),
+				logLine(2, "WARN", "failed", conn(1, "reason", "GitHub's answer to this push didn't arrive")...),
 			},
 			[]string{"failed   ssh  acme/widgets  push: GitHub's answer to this push didn't arrive"}},
 		{"a forwarded push the broker never saw answered shows when the broker starts again",
 			[]string{
-				logLine(0, "INFO", "forwarded", conn("1")+" sent=\"[refs/heads/a:"+strings.Repeat("0", 40)+".."+strings.Repeat("1", 40)+" refs/heads/b:"+strings.Repeat("2", 40)+".."+strings.Repeat("0", 40)+"]\" sent_more=3"),
-				logLine(1, "INFO", "allowed", `via=gh uid=501 pid=9 procs=gh repo=acme/widgets route="GET pulls" status=200`),
-				logLine(5, "INFO", "serving", "token=true"),
-				logLine(6, "INFO", "forwarded", conn("2")+" sent=[refs/heads/c:"+strings.Repeat("0", 40)+".."+strings.Repeat("3", 40)+"]"),
+				logLine(0, "INFO", "forwarded", conn(1, "sent", []string{"refs/heads/a:" + strings.Repeat("0", 40) + ".." + strings.Repeat("1", 40), "refs/heads/b:" + strings.Repeat("2", 40) + ".." + strings.Repeat("0", 40)}, "sent_more", 3)...),
+				logLine(1, "INFO", "allowed", "via", "gh", "uid", 501, "pid", 9, "procs", "gh", "repo", "acme/widgets", "route", "GET pulls", "status", 200),
+				logLine(5, "INFO", "serving", "token", true),
+				logLine(6, "INFO", "forwarded", conn(2, "sent", []string{"refs/heads/c:" + strings.Repeat("0", 40) + ".." + strings.Repeat("3", 40)})...),
 			},
 			[]string{
 				"GET pulls -> 200",
@@ -151,89 +170,89 @@ func TestQuietView(t *testing.T) {
 			}},
 		{"a failed push keeps its exit code",
 			[]string{
-				logLine(0, "INFO", "pushed", conn("1")+" refs=[refs/heads/a]"),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=1"),
+				logLine(0, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a"})...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 1)...),
 			},
 			[]string{"push refs/heads/a -> exit 1"}},
 		{"a push GitHub rejected part of shows both, and the rest it left out",
 			[]string{
-				logLine(0, "WARN", "pushed", conn("1")+` refs=[refs/heads/a] rejected="[{\"ref\":\"refs/heads/b\",\"reason\":\"no\"},{\"ref\":\"refs/heads/c\",\"reason\":\"a: b; c\"}]" rejected_more=4`),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "WARN", "pushed", conn(1, "refs", []string{"refs/heads/a"}, "rejected", []Refusal{{Ref: "refs/heads/b", Reason: "no"}, {Ref: "refs/heads/c", Reason: "a: b; c"}}, "rejected_more", 4)...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"push refs/heads/a; GitHub rejected refs/heads/b: no; refs/heads/c: a: b; c; and 4 more -> exit 0"}},
 		{"a rejection from another process doesn't fold",
 			[]string{
-				logLine(0, "WARN", "rejected", conn("1")+` refs=[] rejected="[{\"ref\":\"refs/heads/b\",\"reason\":\"no\"}]"`),
-				logLine(0, "INFO", "allowed", conn("2")+" exit=0"),
+				logLine(0, "WARN", "rejected", conn(1, "refs", []string{}, "rejected", []Refusal{{Ref: "refs/heads/b", Reason: "no"}})...),
+				logLine(0, "INFO", "allowed", conn(2, "exit", 0)...),
 			},
 			[]string{"rejected  ssh  acme/widgets  push, GitHub rejected refs/heads/b: no  (uid", "push -> exit 0"}},
-		{"a rejected attr that isn't JSON shows as logged",
-			[]string{logLine(0, "WARN", "pushed", conn("1")+` refs=[refs/heads/a] rejected="map[refs/heads/b:no]"`)},
+		{"a rejected attr that isn't JSON array shows as logged",
+			[]string{logLine(0, "WARN", "pushed", conn(1, "refs", []string{"refs/heads/a"}, "rejected", "map[refs/heads/b:no]")...)},
 			[]string{"push refs/heads/a rejected=map[refs/heads/b:no]"}},
 		{"a push GitHub rejected says so",
 			[]string{
-				logLine(0, "INFO", "pushed", conn("1")+" refs=[]"),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "INFO", "pushed", conn(1, "refs", []string{})...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"push, GitHub accepted none of the refs -> exit 0"}},
 		{"two pushes in one second from two processes stay apart",
 			[]string{
-				logLine(0, "INFO", "pushed", conn("1")+" refs=[refs/heads/a]"),
-				logLine(0, "INFO", "pushed", conn("2")+" refs=[refs/heads/b]"),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
-				logLine(0, "INFO", "allowed", conn("2")+" exit=1"),
+				logLine(0, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a"})...),
+				logLine(0, "INFO", "pushed", conn(2, "refs", []string{"refs/heads/b"})...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
+				logLine(0, "INFO", "allowed", conn(2, "exit", 1)...),
 			},
 			[]string{"push refs/heads/a  (uid", "push refs/heads/b  (uid", "push -> exit 0", "push -> exit 1"}},
 		{"a hidden status check doesn't stop a fold",
 			[]string{
-				logLine(0, "INFO", "pushed", conn("1")+" refs=[refs/heads/a]"),
-				logLine(0, "INFO", "allowed", "uid=501 pid=9 procs=git op=status check=false"),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a"})...),
+				logLine(0, "INFO", "allowed", "uid", 501, "pid", 9, "procs", "git", "op", "status", "check", false),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"push refs/heads/a -> exit 0"}},
 		{"a refused push and a probe push stand alone",
 			[]string{
-				logLine(0, "WARN", "refused", conn("1")+` reason=push refs="map[refs/heads/main:agents can't delete the default branch]"`),
-				logLine(0, "INFO", "allowed", conn("1")+" exit=0"),
+				logLine(0, "WARN", "refused", conn(1, "reason", "push", "refs", []Refusal{{Ref: "refs/heads/main", Reason: "agents can't delete the default branch"}})...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
 			},
 			[]string{"push: refs/heads/main: agents can't delete", "push -> exit 0"}},
 		{"a fetch without a credential says so",
 			[]string{
-				logLine(0, "INFO", "allowed", `via=ssh uid=501 pid=1 procs=git repo=octo/public op=upload-pack anonymous=true exit=0`),
-				logLine(1, "WARN", "refused", `via=ssh uid=501 pid=2 procs=git repo=octo/gone op=upload-pack anonymous=true reason="GitHub answered 404"`),
+				logLine(0, "INFO", "allowed", "via", "ssh", "uid", 501, "pid", 1, "procs", "git", "repo", "octo/public", "op", "upload-pack", "anonymous", true, "exit", 0),
+				logLine(1, "WARN", "refused", "via", "ssh", "uid", 501, "pid", 2, "procs", "git", "repo", "octo/gone", "op", "upload-pack", "anonymous", true, "reason", "GitHub answered 404"),
 			},
 			[]string{"allowed  ssh  octo/public  fetch without a credential -> exit 0  (uid 501: git)",
 				"refused  ssh  octo/gone  fetch without a credential: GitHub answered 404  (uid"}},
 		{"a fetch is one line already",
-			[]string{logLine(0, "INFO", "allowed", `via=ssh uid=501 pid=1 procs=git repo=acme/widgets op=upload-pack exit=0`)},
+			[]string{logLine(0, "INFO", "allowed", "via", "ssh", "uid", 501, "pid", 1, "procs", "git", "repo", "acme/widgets", "op", "upload-pack", "exit", 0)},
 			[]string{"allowed  ssh  acme/widgets  fetch -> exit 0  (uid 501: git)"}},
 		{"polling collapses",
 			[]string{
-				logLine(0, "INFO", "allowed", poll+" status=200"),
-				logLine(10, "INFO", "allowed", poll+" status=200"),
-				logLine(20, "INFO", "allowed", "uid=501 pid=9 procs=git op=status check=false"),
-				logLine(30, "INFO", "allowed", poll+" status=200"),
+				logLine(0, "INFO", "allowed", poll("status", 200)...),
+				logLine(10, "INFO", "allowed", poll("status", 200)...),
+				logLine(20, "INFO", "allowed", "uid", 501, "pid", 9, "procs", "git", "op", "status", "check", false),
+				logLine(30, "INFO", "allowed", poll("status", 200)...),
 			},
 			[]string{"08:00:00  allowed  gh   graphql node -> 200  x3 until 08:00:30"}},
 		{"polling with another result, process, or request in between doesn't",
 			[]string{
-				logLine(0, "INFO", "allowed", poll+" status=200"),
-				logLine(10, "INFO", "allowed", poll+" status=502"),
-				logLine(20, "INFO", "allowed", `via=gh uid=501 pid=8 procs=gh graphql=node status=200`),
-				logLine(30, "INFO", "allowed", poll+" status=200"),
-				logLine(40, "INFO", "allowed", `via=gh uid=501 pid=7 procs=gh graphql=repository repo=acme/widgets status=200`),
+				logLine(0, "INFO", "allowed", poll("status", 200)...),
+				logLine(10, "INFO", "allowed", poll("status", 502)...),
+				logLine(20, "INFO", "allowed", "via", "gh", "uid", 501, "pid", 8, "procs", "gh", "graphql", "node", "status", 200),
+				logLine(30, "INFO", "allowed", poll("status", 200)...),
+				logLine(40, "INFO", "allowed", "via", "gh", "uid", 501, "pid", 7, "procs", "gh", "graphql", "repository", "repo", "acme/widgets", "status", 200),
 			},
 			[]string{"node -> 200  (uid", "node -> 502", "node -> 200  (uid", "node -> 200  (uid", "graphql repository"}},
 		{"identical refusals each keep a line",
 			[]string{
-				logLine(0, "WARN", "refused", poll+` reason="no"`),
-				logLine(10, "WARN", "refused", poll+` reason="no"`),
+				logLine(0, "WARN", "refused", poll("reason", "no")...),
+				logLine(10, "WARN", "refused", poll("reason", "no")...),
 			},
 			[]string{"node: no", "node: no"}},
 		{"the broker's own lines",
 			[]string{
-				logLine(0, "INFO", "serving", "token=true ssh=false signing=true repos=4"),
-				logLine(1, "INFO", `"reaching GitHub over SSH"`, "addr=127.0.0.1:22"),
+				logLine(0, "INFO", "serving", "token", true, "ssh", false, "signing", true, "repos", 4),
+				logLine(1, "INFO", "reaching GitHub over SSH", "addr", "127.0.0.1:22"),
 			},
 			[]string{"08:00:00  broker started token=true ssh=false", "08:00:01  reaching GitHub over SSH addr=127.0.0.1:22"}},
 	} {
@@ -281,13 +300,14 @@ func TestColor(t *testing.T) {
 	color := View{Loc: time.UTC, Color: true}
 	var hostileLog strings.Builder
 	for _, v := range hostile {
-		rejected, _ := json.Marshal([]Refusal{{Ref: v, Reason: v}})
 		for _, msg := range []string{"refused", "allowed", "pushed", "rejected", "failed"} {
-			hostileLog.WriteString(logLine(0, "WARN", msg, "via="+strconv.Quote(v)+" uid=501 pid=1 procs="+strconv.Quote(v)+" repo="+strconv.Quote(v)+
-				" route="+strconv.Quote(v)+" reason="+strconv.Quote(v)+" refs="+strconv.Quote("map[refs/heads/"+v+":"+v+"]")+" status="+strconv.Quote(v)+
-				" rejected="+strconv.Quote(string(rejected))+" rejected_more="+strconv.Quote(v)+" "+strconv.Quote(v+"k")+"="+strconv.Quote(v)))
+			hostileLog.WriteString(logLine(0, "WARN", msg,
+				"via", v, "uid", 501, "pid", 1, "procs", v, "repo", v,
+				"route", v, "reason", v, "refs", []Refusal{{Ref: "refs/heads/" + v, Reason: v}},
+				"status", v, "rejected", []Refusal{{Ref: v, Reason: v}},
+				"rejected_more", v, v+"k", v))
 		}
-		hostileLog.WriteString(logLine(0, "INFO", "serving", strconv.Quote(v+"k")+"="+strconv.Quote(v)))
+		hostileLog.WriteString(logLine(0, "INFO", "serving", v+"k", v))
 	}
 	for _, src := range []string{readFile(t, "testdata/broker.log"), readFile(t, "testdata/sample.log"), hostileLog.String()} {
 		for _, all := range []bool{true, false} {

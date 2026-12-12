@@ -1,12 +1,12 @@
-// Package audit reads the broker's log: the lines slog's TextHandler writes
-// for each request the broker allows or refuses. It parses them, filters
-// them, and renders them for a terminal. Where the lines come from, the
-// journal or a file, is the caller's business.
+// Package audit reads the broker's JSONL log: one JSON object per line written
+// by slog's JSONHandler for each request the broker allows or refuses. It
+// parses them, filters them, and renders them for a terminal. Where the lines
+// come from, the journal or a file, is the caller's business.
 //
 // Clients choose much of what the log holds: the process chain, repo names,
-// routes, and the text of many refusals. TextHandler quotes any value with a
-// control character, so the log itself is safe to print, but parsing undoes
-// the quoting. Everything this package renders goes through clean first.
+// routes, and the text of many refusals. JSONHandler escapes control
+// characters, so the log itself is safe to print, but parsing undoes the
+// escaping. Everything this package renders goes through clean first.
 package audit
 
 import (
@@ -14,33 +14,56 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Record is one line of the log.
+// Record is one JSONL line of the broker log.
 type Record struct {
 	Time  time.Time
 	Level string
 	Msg   string
-	// Attrs are the line's other key=value pairs, in the order logged.
+	// Attrs are the line's other key/value pairs, in the order logged.
 	Attrs []Attr
 }
 
-// Attr is one key=value pair, unquoted.
-type Attr struct{ Key, Value string }
+// Attr is one attribute from a JSONL log line. Value is the human-readable
+// form (unquoted for strings); Raw is the JSON token bytes as logged.
+type Attr struct{ Key, Value, Raw string }
+
+// attr finds the first attribute named key.
+func (r Record) attr(key string) (Attr, bool) {
+	for _, a := range r.Attrs {
+		if a.Key == key {
+			return a, true
+		}
+	}
+	return Attr{}, false
+}
 
 // Get returns the value of the first attr named key, or "".
 func (r Record) Get(key string) string {
-	for _, a := range r.Attrs {
-		if a.Key == key {
-			return a.Value
-		}
+	a, ok := r.attr(key)
+	if !ok {
+		return ""
 	}
-	return ""
+	return a.Value
+}
+
+// Strings returns the JSON string array stored in key, or nil if absent or not
+// a string array.
+func (r Record) Strings(key string) []string {
+	a, ok := r.attr(key)
+	if !ok || a.Raw == "" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(a.Raw), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // Repos lists the repos the request names: the repo attr, split on its
@@ -74,129 +97,114 @@ func (r Record) Refusals() []Refusal {
 	}
 	reason := r.Get("reason")
 	if reason == "push" {
-		if refs := parseRefMap(r.Get("refs")); len(refs) > 0 {
-			return refs
+		if a, ok := r.attr("refs"); ok && a.Raw != "" {
+			var list []Refusal
+			if json.Unmarshal([]byte(a.Raw), &list) == nil && len(list) > 0 {
+				return list
+			}
 		}
 	}
 	return []Refusal{{Reason: reason}}
 }
 
 // Rejected reads the refs GitHub rejected in a push the broker forwarded:
-// the rejected attr, JSON written by the SSH gate, and rejected_more, how
-// many past those it left out. ok is false when rejected is there but isn't
-// that JSON. A record without the attr, which includes every push line
-// from before the broker logged it, has none.
+// the rejected JSON array written by the SSH gate, and rejected_more, how
+// many past those it left out. ok is false when rejected is present but isn't
+// a JSON array of Refusal objects.
 func (r Record) Rejected() (refs []Refusal, more int, ok bool) {
-	raw := r.Get("rejected")
-	if raw == "" {
+	a, found := r.attr("rejected")
+	if !found || a.Raw == "" || a.Raw == "null" {
 		return nil, 0, true
 	}
-	if err := json.Unmarshal([]byte(raw), &refs); err != nil {
+	if a.Raw[0] != '[' {
+		return nil, 0, false
+	}
+	if err := json.Unmarshal([]byte(a.Raw), &refs); err != nil {
 		return nil, 0, false
 	}
 	more, _ = strconv.Atoi(r.Get("rejected_more"))
 	return refs, max(more, 0), true
 }
 
-// refStart finds where each entry starts in the fmt rendering of a
-// map[string]string of refs, "map[refs/heads/a:why refs/heads/b:why]". A ref
-// name can't hold a space or a colon, so " refs/...:" only starts an entry.
-var refStart = regexp.MustCompile(`(?:^| )(refs/[^ :]+):`)
-
-// parseRefMap reads the refs attr of a refused push. It returns nil if refs
-// isn't in that form.
-func parseRefMap(refs string) []Refusal {
-	body, ok := strings.CutPrefix(refs, "map[")
-	if !ok {
-		return nil
-	}
-	body, ok = strings.CutSuffix(body, "]")
-	if !ok {
-		return nil
-	}
-	locs := refStart.FindAllStringSubmatchIndex(body, -1)
-	if len(locs) == 0 || locs[0][0] != 0 {
-		return nil
-	}
-	var out []Refusal
-	for i, l := range locs {
-		end := len(body)
-		if i+1 < len(locs) {
-			end = locs[i+1][0]
-		}
-		out = append(out, Refusal{Ref: body[l[2]:l[3]], Reason: body[l[1]:end]})
-	}
-	return out
-}
-
-// Parse reads one line slog's TextHandler wrote. It reports false for a line
-// that isn't one, such as systemd's own lines in the journal or a panic's
+// Parse reads one JSONL line slog's JSONHandler wrote. It reports false for a
+// line that isn't one, such as systemd's own lines in the journal or a panic's
 // stack trace.
 func Parse(line string) (Record, bool) {
+	s := strings.TrimSpace(line)
+	if !strings.HasPrefix(s, "{") {
+		return Record{}, false
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return Record{}, false
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return Record{}, false
+	}
 	var r Record
 	var haveTime, haveMsg bool
-	s := strings.TrimRight(line, "\r\n")
-	for {
-		s = strings.TrimLeft(s, " ")
-		if s == "" {
-			break
-		}
-		key, rest, ok := token(s, true)
-		if !ok || !strings.HasPrefix(rest, "=") {
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
 			return Record{}, false
 		}
-		val, rest, ok := token(rest[1:], false)
+		key, ok := kTok.(string)
 		if !ok {
 			return Record{}, false
 		}
-		s = rest
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return Record{}, false
+		}
+		rawStr := strings.TrimSpace(string(raw))
 		switch {
 		case key == "time" && !haveTime:
-			t, err := time.Parse(time.RFC3339Nano, val)
+			var ts string
+			if json.Unmarshal(raw, &ts) != nil {
+				return Record{}, false
+			}
+			t, err := time.Parse(time.RFC3339Nano, ts)
 			if err != nil {
 				return Record{}, false
 			}
 			r.Time, haveTime = t, true
 		case key == "level" && r.Level == "":
-			r.Level = val
+			var lvl string
+			if json.Unmarshal(raw, &lvl) != nil || lvl == "" {
+				return Record{}, false
+			}
+			r.Level = lvl
 		case key == "msg" && !haveMsg:
-			r.Msg, haveMsg = val, true
+			var msg string
+			if json.Unmarshal(raw, &msg) != nil {
+				return Record{}, false
+			}
+			r.Msg, haveMsg = msg, true
 		default:
-			r.Attrs = append(r.Attrs, Attr{key, val})
+			val := rawStr
+			var str string
+			if json.Unmarshal(raw, &str) == nil {
+				val = str
+			}
+			r.Attrs = append(r.Attrs, Attr{Key: key, Value: val, Raw: rawStr})
 		}
+	}
+	tok, err = dec.Token()
+	if err != nil {
+		return Record{}, false
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '}' {
+		return Record{}, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Record{}, false
 	}
 	if !haveTime || !haveMsg || r.Level == "" {
 		return Record{}, false
 	}
 	return r, true
-}
-
-// token reads a key (up to '=') or a value (up to ' '), either of which
-// TextHandler quotes with strconv.Quote when it has to.
-func token(s string, key bool) (tok, rest string, ok bool) {
-	if strings.HasPrefix(s, `"`) {
-		q, err := strconv.QuotedPrefix(s)
-		if err != nil {
-			return "", "", false
-		}
-		tok, err = strconv.Unquote(q)
-		return tok, s[len(q):], err == nil
-	}
-	stop := " "
-	if key {
-		stop = "= "
-	}
-	i := strings.IndexAny(s, stop)
-	if i < 0 {
-		i = len(s)
-	}
-	if key && i == 0 {
-		return "", "", false
-	}
-	if key && (i == len(s) || s[i] != '=') {
-		return "", "", false
-	}
-	return s[:i], s[i:], true
 }
 
 // Filter picks records. The zero Filter picks every record.

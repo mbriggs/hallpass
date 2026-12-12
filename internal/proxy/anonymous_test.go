@@ -17,12 +17,13 @@ import (
 // A read the allowlist or read tables don't cover goes to GitHub without the
 // token, unless a policy denies it, and GitHub's refusal of it reads as
 // hallpass's.
-// anonServer serves srv's gh socket for this process's uid.
-func anonServer(t *testing.T, srv *Server) *http.Client {
+// anonServer serves a gh socket configured with opts for this process's uid.
+func anonServer(t *testing.T, opts Options) (*Server, *http.Client) {
 	t.Helper()
-	srv.Log = slog.New(slog.DiscardHandler)
-	srv.Permitted = func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) }
-	return serveGH(t, "unix", srv)
+	opts.Log = slog.New(slog.DiscardHandler)
+	opts.Permitted = func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) }
+	srv := mustServer(t, opts)
+	return srv, serveGH(t, "unix", srv)
 }
 
 func TestAnonymousReads(t *testing.T) {
@@ -54,9 +55,9 @@ func TestAnonymousReads(t *testing.T) {
 		{Match: "acme/widgets", Deny: []config.Grant{"read:deployments"}},
 		{Match: "acme/quiet", Deny: []config.Grant{"anonymous"}},
 	}
-	client := anonServer(t, &Server{Config: &config.Config{Repos: repos, APIURL: up.URL}, Token: testToken})
-	denied := anonServer(t, &Server{Config: &config.Config{Repos: repos, APIURL: up.URL, Deny: []config.Grant{"anonymous"}}, Token: testToken})
-	noToken := anonServer(t, &Server{Config: &config.Config{APIURL: up.URL}})
+	_, client := anonServer(t, Options{Config: &config.Config{Repos: repos, APIURL: up.URL}, Token: []byte(testToken)})
+	_, denied := anonServer(t, Options{Config: &config.Config{Repos: repos, APIURL: up.URL, Deny: []config.Grant{"anonymous"}}, Token: []byte(testToken)})
+	_, noToken := anonServer(t, Options{Config: &config.Config{APIURL: up.URL}})
 
 	for _, c := range []struct {
 		name   string
@@ -121,8 +122,7 @@ func TestAnonymousRateLeavesTheToken(t *testing.T) {
 		io.WriteString(w, `{}`)
 	}))
 	t.Cleanup(up.Close)
-	srv := &Server{Config: &config.Config{APIURL: up.URL}, Token: testToken}
-	client := anonServer(t, srv)
+	srv, client := anonServer(t, Options{Config: &config.Config{APIURL: up.URL}, Token: []byte(testToken)})
 	resp, err := client.Get("http://api.github.com/users/octocat")
 	if err != nil {
 		t.Fatal(err)

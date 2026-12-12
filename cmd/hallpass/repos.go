@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/system"
 )
 
@@ -98,12 +98,12 @@ func disallow(args []string) error {
 func normalizeMatch(s string) (string, error) {
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://github.com/"), "github.com/")
 	if owner, ok := strings.CutSuffix(s, "/*"); ok {
-		if _, err := github.ParseRepo(owner + "/x"); err != nil {
+		if _, err := gitref.ParseRepo(owner + "/x"); err != nil {
 			return "", err
 		}
 		return owner + "/*", nil
 	}
-	r, err := github.ParseRepo(s)
+	r, err := gitref.ParseRepo(s)
 	if err != nil {
 		return "", err
 	}

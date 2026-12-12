@@ -9,7 +9,10 @@
 // here, so no config can turn them on.
 package op
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
 // Op is one operation's config name.
 type Op string
@@ -100,18 +103,72 @@ func Lookup(name string) (Info, bool) {
 	return All[i], true
 }
 
-// Set is the operations agents may do in one repo.
-type Set map[Op]bool
+// Set is a compact immutable bitset of operations agents may do in one repo.
+type Set uint32
+
+var (
+	bitIndex   = map[Op]uint32{}
+	defaultSet Set
+)
+
+func init() {
+	if len(All) > 32 {
+		panic("op.Set bitset capacity exceeded")
+	}
+	for i, info := range All {
+		bit := uint32(1) << i
+		bitIndex[info.Op] = bit
+		if info.On {
+			defaultSet |= Set(bit)
+		}
+	}
+}
 
 // Defaults is the set when the config says nothing.
-func Defaults() Set {
-	s := Set{}
-	for _, i := range All {
-		if i.On {
-			s[i.Op] = true
-		}
+func Defaults() Set { return defaultSet }
+
+// Of builds a Set containing each known operation in ops.
+func Of(ops ...Op) Set {
+	var s Set
+	for _, o := range ops {
+		s = s.With(o)
 	}
 	return s
 }
 
-func (s Set) Has(o Op) bool { return s[o] }
+// Has reports whether s includes o. Unknown operations always return false.
+func (s Set) Has(o Op) bool {
+	bit, ok := bitIndex[o]
+	return ok && uint32(s)&bit != 0
+}
+
+// With returns s with o added. Unknown operations leave s unchanged.
+func (s Set) With(o Op) Set {
+	if bit, ok := bitIndex[o]; ok {
+		return s | Set(bit)
+	}
+	return s
+}
+
+// Without returns s with o removed.
+func (s Set) Without(o Op) Set {
+	if bit, ok := bitIndex[o]; ok {
+		return s &^ Set(bit)
+	}
+	return s
+}
+
+// Check refuses the first operation in need that have lacks, with the
+// command that would allow it in repo.
+func Check(need []Op, have Set, repo string) error {
+	for _, o := range need {
+		info, known := Lookup(string(o))
+		if !known {
+			return fmt.Errorf("hallpass has no operation named %q, so it refuses this request", o)
+		}
+		if !have.Has(o) {
+			return fmt.Errorf("agents may not %s in %s. To allow it: sudo /opt/hallpass/bin/hallpass policy allow %s --repo %s", info.Does, repo, o, repo)
+		}
+	}
+	return nil
+}

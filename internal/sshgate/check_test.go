@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -72,7 +73,7 @@ func TestCheckReadsGitHubsGreeting(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	for _, replyFirst := range []bool{true, false} {
 		addr, hostKey := greeter(t, replyFirst, githubGreeting)
-		s := &Server{Signer: key, Addrs: []string{addr}, HostKeys: []string{hostKey}}
+		s := mustServer(t, Options{Signer: key, Addrs: []string{addr}, HostKeys: []string{hostKey}})
 		for i := range 20 {
 			login, _, err := s.Check()
 			if err != nil || login != "octocat" {
@@ -82,8 +83,58 @@ func TestCheckReadsGitHubsGreeting(t *testing.T) {
 	}
 	// A greeting that isn't GitHub's names no login, even with a "!" in it.
 	addr, hostKey := greeter(t, true, "Welcome to GitLab, @octocat!\n")
-	s := &Server{Signer: key, Addrs: []string{addr}, HostKeys: []string{hostKey}}
+	s := mustServer(t, Options{Signer: key, Addrs: []string{addr}, HostKeys: []string{hostKey}})
 	if login, _, err := s.Check(); err == nil {
 		t.Errorf("Check took %q from another host's greeting", login)
+	}
+}
+
+func TestCheckTimesOutWhenUpstreamHangsAfterHandshake(t *testing.T) {
+	hk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	hs, _ := ssh.NewSignerFromSigner(hk)
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(hs)
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	addr := listener(t, func(c net.Conn) {
+		_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for nc := range chans {
+			ch, creqs, err := nc.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer ch.Close()
+				for req := range creqs {
+					req.Reply(true, nil)
+				}
+			}()
+			<-block
+		}
+	})
+	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hs.PublicKey())))
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	s := mustServer(t, Options{
+		Signer:   key,
+		Addrs:    []string{addr},
+		HostKeys: []string{hostKey},
+		Limits:   Limits{QuickDial: 200 * time.Millisecond, FullDial: 250 * time.Millisecond},
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := s.Check()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Check succeeded against a silent post-handshake server")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Check hung after SSH handshake against a silent server")
 	}
 }

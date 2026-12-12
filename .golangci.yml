@@ -9,6 +9,7 @@ linters:
     - bodyclose
     - containedctx
     - copyloopvar
+    - depguard
     - durationcheck
     - errcheck
     - errname
@@ -19,6 +20,7 @@ linters:
     - forbidigo
     - forcetypeassert
     - gocheckcompilerdirectives
+    - gochecksumtype
     - gocritic
     - gomoddirectives
     - goprintffuncname
@@ -53,6 +55,189 @@ linters:
     - wastedassign
     - whitespace
   settings:
+    depguard:
+      rules:
+        layer0-leaves:
+          files:
+            - "**/internal/op/**"
+            - "**/internal/gitref/**"
+            - "**/internal/wire/**"
+            - "**/internal/audit/**"
+            - "**/internal/github/**"
+            - "**/internal/keys/**"
+            - "**/internal/peer/**"
+            - "**/internal/sign/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal
+              desc: layer 0 leaf packages may not import other internal packages
+        layer1-apipolicy:
+          files:
+            - "**/internal/apipolicy/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: apipolicy and gitpolicy are independent
+            - pkg: github.com/mbriggs/hallpass/internal/config
+              desc: apipolicy sits below config
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: apipolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: apipolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: apipolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: apipolicy sits below client
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: apipolicy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: apipolicy performs no network I/O
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: apipolicy sits below system
+        layer1-gitpolicy:
+          files:
+            - "**/internal/gitpolicy/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/apipolicy
+              desc: gitpolicy and apipolicy are independent
+            - pkg: github.com/mbriggs/hallpass/internal/config
+              desc: gitpolicy sits below config
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: gitpolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: gitpolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: gitpolicy sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: gitpolicy sits below client
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: gitpolicy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: gitpolicy performs no network I/O
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: gitpolicy sits below system
+        layer1-client:
+          files:
+            - "**/internal/client/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: client speaks internal/wire, not internal/broker
+            - pkg: github.com/mbriggs/hallpass/internal/config
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/apipolicy
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/audit
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/op
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/peer
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/gitref
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/sign
+              desc: client depends only on internal/wire
+        layer2-config:
+          files:
+            - "**/internal/config/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: config does not depend on gitpolicy
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: config does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: config performs no network I/O
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: config sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: config sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: config sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: config sits below system
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: config sits below client
+        layer2-system:
+          files:
+            - "**/internal/system/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: system sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: system sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: system sits below runtime servers
+            - pkg: github.com/mbriggs/hallpass/internal/apipolicy
+              desc: system depends only on config
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: system depends only on config
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: system depends only on config
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: system depends only on config
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: system depends only on config
+        layer3-proxy:
+          files:
+            - "**/internal/proxy/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: proxy enforces GitHub API policy, not git policy
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: proxy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: proxy does not import OAuth token exchange client
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: proxy sits outside system installation
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: proxy does not import control socket client
+        layer3-sshgate:
+          files:
+            - "**/internal/sshgate/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/broker
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/apipolicy
+              desc: sshgate enforces git policy, not GitHub API policy
+            - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: sshgate receives crypto.Signer instead of reading key storage
+            - pkg: github.com/mbriggs/hallpass/internal/github
+              desc: sshgate does not import OAuth token exchange client
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: sshgate sits outside system installation
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: sshgate does not import control socket client
+        layer3-broker:
+          files:
+            - "**/internal/broker/**"
+          deny:
+            - pkg: github.com/mbriggs/hallpass/internal/proxy
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/sshgate
+              desc: runtime servers are mutually isolated
+            - pkg: github.com/mbriggs/hallpass/internal/apipolicy
+              desc: broker does not classify GitHub API traffic
+            - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
+              desc: broker does not inspect git pushes
+            - pkg: github.com/mbriggs/hallpass/internal/system
+              desc: broker sits outside system installation
+            - pkg: github.com/mbriggs/hallpass/internal/client
+              desc: broker does not import control socket client
     errcheck:
       # Closing a handle or writing a message to the terminal has no failure
       # the caller could act on.
@@ -73,6 +258,9 @@ linters:
     exhaustive:
       # A default branch is how hallpass refuses what it doesn't recognize.
       default-signifies-exhaustive: true
+    gochecksumtype:
+      # Keep a fail-closed default branch while still requiring every sum-type variant.
+      default-signifies-exhaustive: false
     forbidigo:
       forbid:
         - pattern: ^(os\.Exit|log\.Fatal.*)$

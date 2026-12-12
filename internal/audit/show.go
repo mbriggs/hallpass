@@ -24,7 +24,7 @@ type View struct {
 var shown = map[string]bool{
 	"via": true, "uid": true, "pid": true, "procs": true, "repo": true, "now": true,
 	"route": true, "graphql": true, "op": true, "object": true,
-	"status": true, "exit": true, "reason": true, "refs": true,
+	"status": true, "exit": true, "reason": true, "refs": true, "refs_more": true,
 	"rejected": true, "rejected_more": true, "sent": true, "sent_more": true,
 }
 
@@ -107,11 +107,14 @@ func (v View) line(e entry) string {
 			}
 			t.add(red, f.Reason)
 		}
+		if more := r.Get("refs_more"); more != "" {
+			t.add(red, "; and "+more+" more")
+		}
 	case r.Msg == "failed":
 		t.add(plain, ": ")
 		t.add(red, r.Get("reason"))
 	case r.Msg == "forwarded":
-		for c := range strings.FieldsSeq(strings.Trim(r.Get("sent"), "[]")) {
+		for _, c := range r.Strings("sent") {
 			t.add(plain, " "+sentCommand(c))
 		}
 		if more := r.Get("sent_more"); more != "" {
@@ -121,16 +124,21 @@ func (v View) line(e entry) string {
 			t.add(red, ", and GitHub's answer isn't in the log, so it may have applied these")
 		}
 	case isPush(r):
-		refs := strings.Trim(r.Get("refs"), "[]")
+		refs := strings.Join(r.Strings("refs"), " ")
 		rejected, more, ok := r.Rejected()
 		switch {
 		case !ok:
-			t.add(plain, " "+refs)
+			if refs != "" {
+				t.add(plain, " "+refs)
+			}
 			t.add(red, " rejected="+r.Get("rejected"))
 		case refs == "" && len(rejected) == 0:
 			t.add(red, ", GitHub accepted none of the refs")
 		case refs != "":
 			t.add(plain, " "+refs)
+			if more := r.Get("refs_more"); more != "" {
+				t.add(plain, " and "+more+" more")
+			}
 		}
 		if len(rejected) > 0 {
 			if refs != "" {

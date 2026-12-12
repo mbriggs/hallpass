@@ -12,71 +12,17 @@
 package sshgate
 
 import (
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"io"
-	"regexp"
-	"strings"
-
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
-
-// Header is what the wrapper sends first.
-type Header struct {
-	Service     string `json:"service"` // git-upload-pack or git-receive-pack
-	Repo        string `json:"repo"`
-	GitProtocol string `json:"git_protocol,omitempty"`
-}
-
-const (
-	FrameStdout = 1
-	FrameStderr = 2
-	FrameExit   = 3
-
-	// maxFrame is the most data one frame may carry.
-	maxFrame = 1 << 20
-)
-
-// WriteFrame writes one frame.
-func WriteFrame(w io.Writer, kind byte, data []byte) error {
-	if len(data) > maxFrame {
-		return errors.New("frame too large")
-	}
-	var hdr [5]byte
-	hdr[0] = kind
-	binary.BigEndian.PutUint32(hdr[1:], uint32(len(data))) //nolint:gosec // the check above keeps len(data) within 32 bits
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(data)
-	return err
-}
-
-// ReadFrame reads one frame.
-func ReadFrame(r io.Reader) (byte, []byte, error) {
-	var hdr [5]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, nil, err
-	}
-	n := binary.BigEndian.Uint32(hdr[1:])
-	if n > maxFrame {
-		return 0, nil, errors.New("frame too large")
-	}
-	data := make([]byte, n)
-	_, err := io.ReadFull(r, data)
-	return hdr[0], data, err
-}
-
-var remoteCommand = regexp.MustCompile(`^(git-upload-pack|git-receive-pack) '(/?[A-Za-z0-9._/-]+)'$`)
 
 // ParseCommand reads the command git asks ssh to run, like
 // "git-upload-pack 'owner/repo.git'".
-func ParseCommand(cmd string) (service string, repo github.Repo, err error) {
-	m := remoteCommand.FindStringSubmatch(strings.TrimSpace(cmd))
-	if m == nil {
-		return "", github.Repo{}, fmt.Errorf("hallpass only runs git fetch and push over SSH, not %q", cmd)
+func ParseCommand(cmd string) (service string, repo gitref.Repo, err error) {
+	service, raw, err := wire.ParseSSHCommand(cmd)
+	if err != nil {
+		return "", gitref.Repo{}, err
 	}
-	repo, err = github.ParseRepo(m[2])
-	return m[1], repo, err
+	repo, err = gitref.ParseRepo(raw)
+	return service, repo, err
 }

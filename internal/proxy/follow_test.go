@@ -49,15 +49,15 @@ func TestFollowsLogRedirects(t *testing.T) {
 	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", up.Listener.Addr().String())
 	}
-	client := serveGH(t, "unix", &Server{
+	client := serveGH(t, "unix", mustServer(t, Options{
 		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}, Repos: []config.Repo{{Match: "acme/widgets"}}, APIURL: api},
-		Token:     testToken,
+		Token:     []byte(testToken),
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
 		Upstream: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-	})
+	}))
 
 	for _, c := range []struct {
 		run, want string

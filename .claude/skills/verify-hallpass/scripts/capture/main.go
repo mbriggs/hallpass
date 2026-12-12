@@ -3,7 +3,7 @@
 //
 //	{"head": "POST /graphql HTTP/1.1\r\n...", "body": "...", "status": 403, "refusal": "hallpass: ..."}
 //
-// head and body match internal/policy/testdata's corpus format. A line
+// head and body match internal/apipolicy/testdata's corpus format. A line
 // {"mark": "..."} that gh-matrix.sh writes between commands names the
 // command the following records came from.
 //

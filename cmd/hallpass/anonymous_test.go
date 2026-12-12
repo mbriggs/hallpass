@@ -131,15 +131,18 @@ func TestGitFetchesWithoutCredentialOutsideAllowlist(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
-		gate := &sshgate.Server{
+		gate, err := sshgate.NewServer(sshgate.Options{
 			Config:    cfg,
 			Signer:    key,
 			Ledger:    sshgate.OpenLedger(""),
-			Log:       slog.New(slog.NewTextHandler(logs, nil)),
+			Log:       slog.New(slog.NewJSONHandler(logs, nil)),
 			Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
 			Addrs:     []string{addr},
 			HostKeys:  []string{hostKey},
 			GitURL:    gh.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 		go gate.Serve(ln)
 		self, _ := os.Executable()
@@ -206,7 +209,7 @@ func TestGitFetchesWithoutCredentialOutsideAllowlist(t *testing.T) {
 			t.Errorf("GitHub got %q", h)
 		}
 	}
-	if !strings.Contains(string(logs.Bytes()), "msg=allowed via=ssh") || !strings.Contains(string(logs.Bytes()), "repo=octo/public op=upload-pack anonymous=true exit=0") {
+	if !strings.Contains(string(logs.Bytes()), `"msg":"allowed","via":"ssh"`) || !strings.Contains(string(logs.Bytes()), `"repo":"octo/public","op":"upload-pack","anonymous":true,"exit":0`) {
 		t.Errorf("log lacks the anonymous fetch:\n%s", logs.Bytes())
 	}
 
@@ -232,7 +235,7 @@ func TestGitFetchesWithoutCredentialOutsideAllowlist(t *testing.T) {
 	if out := ok(env, tmp, "ls-remote", "https://github.com/octo/old"); !strings.Contains(out, "refs/heads/main") {
 		t.Errorf("ls-remote of a renamed repo:\n%s", out)
 	}
-	if !strings.Contains(string(logs.Bytes()), "repo=octo/old op=upload-pack anonymous=true now=octo/public exit=0") {
+	if !strings.Contains(string(logs.Bytes()), `"repo":"octo/old","op":"upload-pack","anonymous":true,"now":"octo/public","exit":0`) {
 		t.Errorf("log lacks the rename:\n%s", logs.Bytes())
 	}
 	refused(env, "GitHub redirected somewhere hallpass doesn't follow. "+allowlistMsg("octo/away"), "ls-remote", "https://github.com/octo/away")
