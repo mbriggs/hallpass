@@ -16,10 +16,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/mbriggs/hallpass/internal/github"
-	"github.com/mbriggs/hallpass/internal/keys"
+	"github.com/mbriggs/hallpass/internal/apipolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
-	"github.com/mbriggs/hallpass/internal/policy"
 )
 
 // Path is where the broker reads its config. Only root writes it.
@@ -69,7 +68,7 @@ type Config struct {
 	// each repo's default branch. A trailing "/*" matches a prefix.
 	ProtectedBranches []string `toml:"protected_branches"`
 	// ProtectedPaths are files and directories agents can't change in any
-	// repo, on top of policy.Guarded. Each repo entry can add more.
+	// repo, on top of gitpolicy.GuardedPaths. Each repo entry can add more.
 	ProtectedPaths []string `toml:"protected_paths,omitempty"`
 	// Allow and Deny change which operations agents may do, and what they
 	// may read, in every repo. A repo entry's own lists override these.
@@ -152,10 +151,10 @@ func (g Grant) Read() (string, bool) { return strings.CutPrefix(string(g), "read
 // deny nothing, and one no policy may open.
 func (g Grant) Check() error {
 	if f, ok := g.Field(); ok {
-		return policy.CheckField(f)
+		return apipolicy.CheckField(f)
 	}
 	if r, ok := g.Read(); ok {
-		return policy.CheckRead(r)
+		return apipolicy.CheckRead(r)
 	}
 	if o, ok := g.Op(); ok {
 		if _, known := op.Lookup(string(o)); known {
@@ -184,7 +183,7 @@ type Decision struct {
 
 // Allowed returns the rule for repo. For access, an exact entry wins over
 // "owner/*".
-func (c *Config) Allowed(repo github.Repo) (Rule, bool) {
+func (c *Config) Allowed(repo gitref.Repo) (Rule, bool) {
 	wild, exact := c.entries(repo)
 	best := exact
 	if best == nil {
@@ -193,10 +192,10 @@ func (c *Config) Allowed(repo github.Repo) (Rule, bool) {
 	if best == nil {
 		return Rule{}, false
 	}
-	ops := op.Set{}
+	var ops op.Set
 	for _, d := range c.decide(wild, exact) {
 		if d.On {
-			ops[d.Op] = true
+			ops = ops.With(d.Op)
 		}
 	}
 	var paths []string
@@ -216,7 +215,7 @@ type PathLayer struct {
 // PathLayers lists the layers that protect paths in repo. Every layer
 // adds to the ones before it, and none removes a path, so a narrower entry
 // can't open what a broader one protects.
-func (c *Config) PathLayers(repo github.Repo) []PathLayer {
+func (c *Config) PathLayers(repo gitref.Repo) []PathLayer {
 	var ls []PathLayer
 	if len(c.ProtectedPaths) > 0 {
 		ls = append(ls, PathLayer{"global", c.ProtectedPaths})
@@ -234,7 +233,7 @@ func (c *Config) PathLayers(repo github.Repo) []PathLayer {
 // GitHub without the token, or a git fetch of a repo outside the allowlist
 // without any credential. repo is the repo the read names, or nil for a
 // path outside /repos, which only the global lists decide.
-func (c *Config) Anonymous(repo *github.Repo) bool {
+func (c *Config) Anonymous(repo *gitref.Repo) bool {
 	var wild, exact *Repo
 	if repo != nil {
 		wild, exact = c.entries(*repo)
@@ -249,7 +248,7 @@ func (c *Config) Anonymous(repo *github.Repo) bool {
 
 // Decide explains what agents may do in repo, one Decision per operation in
 // op.All's order. ok is false when the allowlist doesn't cover repo.
-func (c *Config) Decide(repo github.Repo) (ds []Decision, ok bool) {
+func (c *Config) Decide(repo gitref.Repo) (ds []Decision, ok bool) {
 	wild, exact := c.entries(repo)
 	return c.decide(wild, exact), wild != nil || exact != nil
 }
@@ -266,12 +265,16 @@ func (c *Config) decide(wild, exact *Repo) []Decision {
 	apply := func(from string, allow, deny []Grant) {
 		for _, g := range allow {
 			if o, ok := g.Op(); ok {
-				ds[at[o]] = Decision{Op: o, On: true, From: from}
+				if idx, known := at[o]; known {
+					ds[idx] = Decision{Op: o, On: true, From: from}
+				}
 			}
 		}
 		for _, g := range deny {
 			if o, ok := g.Op(); ok {
-				ds[at[o]] = Decision{Op: o, On: false, From: from}
+				if idx, known := at[o]; known {
+					ds[idx] = Decision{Op: o, On: false, From: from}
+				}
 			}
 		}
 	}
@@ -285,7 +288,7 @@ func (c *Config) decide(wild, exact *Repo) []Decision {
 }
 
 // entries finds the "owner/*" and exact entries covering repo.
-func (c *Config) entries(repo github.Repo) (wild, exact *Repo) {
+func (c *Config) entries(repo gitref.Repo) (wild, exact *Repo) {
 	for i := range c.Repos {
 		e := &c.Repos[i]
 		owner, name, _ := strings.Cut(e.Match, "/")
@@ -331,8 +334,7 @@ func Load(path string) (*Config, error) {
 
 // checkKeys refuses keys the config has no setting for. Ignoring one fails
 // open: a misspelled access leaves a repo writable, and a misspelled
-// protected_paths protects nothing. repo.via is the exception: configs
-// written before git went SSH-only carry it, and it did nothing since.
+// protected_paths protects nothing.
 func checkKeys(undecoded []toml.Key) error {
 	unknown := map[string]bool{}
 	var names []string
@@ -340,7 +342,7 @@ func checkKeys(undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		name := k.String()
 		unknown[name] = true
-		if name == "repo.via" || len(k) > 1 && unknown[k[:len(k)-1].String()] {
+		if len(k) > 1 && unknown[k[:len(k)-1].String()] {
 			continue // a key inside an unknown table is named by the table
 		}
 		names = append(names, name)
@@ -358,7 +360,7 @@ func checkKeys(undecoded []toml.Key) error {
 
 func (c *Config) Validate() error {
 	if c.Token != nil {
-		if _, _, err := keys.Split(c.Token.Secret); err != nil {
+		if _, err := gitref.ParseKeyRef(c.Token.Secret); err != nil {
 			return fmt.Errorf("token.secret: %w", err)
 		}
 		if c.Token.Source != "pat" && c.Token.Source != "login" {
@@ -372,7 +374,7 @@ func (c *Config) Validate() error {
 		if k.key == nil {
 			continue
 		}
-		if _, _, err := keys.Split(k.key.Key); err != nil {
+		if _, err := gitref.ParseKeyRef(k.key.Key); err != nil {
 			return fmt.Errorf("%s.key: %w", k.name, err)
 		}
 	}
@@ -401,7 +403,7 @@ func (c *Config) Validate() error {
 		if name == "*" {
 			name = "x"
 		}
-		if _, err := github.ParseRepo(owner + "/" + name); err != nil {
+		if _, err := gitref.ParseRepo(owner + "/" + name); err != nil {
 			return fmt.Errorf("repo match %q: %w", r.Match, err)
 		}
 		if r.Access != "" && r.Access != "read" && r.Access != "write" {
@@ -431,7 +433,7 @@ func checkBranches(patterns []string) error {
 			why = "starts with refs/"
 		case strings.Contains(name, "*"):
 			why = "has a * that isn't a trailing /*"
-		case !policy.ValidBranch(name):
+		case !gitref.ValidBranch(name):
 			why = "isn't a valid branch name"
 		}
 		if why != "" {
@@ -491,8 +493,8 @@ func checkGrants(layer string, allow, deny []Grant, global bool) error {
 }
 
 // Grants is the config's field: and read: grants, for the classifiers.
-func (c *Config) Grants() *policy.Grants {
-	g := &policy.Grants{Fields: map[string]bool{}}
+func (c *Config) Grants() *apipolicy.Grants {
+	g := &apipolicy.Grants{Fields: map[string]bool{}}
 	for _, x := range c.Allow {
 		if f, ok := x.Field(); ok {
 			g.Fields[f] = true
@@ -503,8 +505,8 @@ func (c *Config) Grants() *policy.Grants {
 			g.Fields[f] = false
 		}
 	}
-	g.Reads = func(repo github.Repo) []policy.ReadLayer {
-		layers := []policy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
+	g.Reads = func(repo gitref.Repo) []apipolicy.ReadLayer {
+		layers := []apipolicy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
 		wild, exact := c.entries(repo)
 		for _, e := range []*Repo{wild, exact} {
 			if e != nil {
@@ -516,8 +518,8 @@ func (c *Config) Grants() *policy.Grants {
 	return g
 }
 
-func readLayer(from string, allow, deny []Grant) policy.ReadLayer {
-	l := policy.ReadLayer{From: from}
+func readLayer(from string, allow, deny []Grant) apipolicy.ReadLayer {
+	l := apipolicy.ReadLayer{From: from}
 	for _, g := range allow {
 		if r, ok := g.Read(); ok {
 			l.Allow = append(l.Allow, r)

@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/sshgate"
+	"github.com/mbriggs/hallpass/internal/gitref"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // sshCmd is git's ssh command. For github.com it relays the git command
@@ -27,7 +28,11 @@ func sshCmd(args []string) error {
 	if user, _, found := strings.Cut(host, "@"); found && user != "git" {
 		return fmt.Errorf("GitHub's SSH user is git, not %s", user)
 	}
-	service, repo, err := sshgate.ParseCommand(command)
+	service, rawRepo, err := wire.ParseSSHCommand(command)
+	if err != nil {
+		return err
+	}
+	repo, err := gitref.ParseRepo(rawRepo)
 	if err != nil {
 		return err
 	}
@@ -36,7 +41,7 @@ func sshCmd(args []string) error {
 		return fmt.Errorf("can't reach the hallpass broker: %w", err)
 	}
 	defer conn.Close()
-	hdr, _ := json.Marshal(sshgate.Header{Service: service, Repo: repo.String(), GitProtocol: os.Getenv("GIT_PROTOCOL")})
+	hdr, _ := json.Marshal(wire.SSHHeader{Service: service, Repo: repo.String(), GitProtocol: os.Getenv("GIT_PROTOCOL")})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}
@@ -47,16 +52,16 @@ func sshCmd(args []string) error {
 		}
 	}()
 	for {
-		kind, data, err := sshgate.ReadFrame(conn)
+		kind, data, err := wire.ReadFrame(conn)
 		if err != nil {
 			return errors.New("the broker closed the connection")
 		}
 		switch kind {
-		case sshgate.FrameStdout:
+		case wire.FrameStdout:
 			_, _ = os.Stdout.Write(data)
-		case sshgate.FrameStderr:
+		case wire.FrameStderr:
 			_, _ = os.Stderr.Write(data)
-		case sshgate.FrameExit:
+		case wire.FrameExit:
 			if len(data) == 1 && data[0] != 0 {
 				return exitStatusError(data[0])
 			}

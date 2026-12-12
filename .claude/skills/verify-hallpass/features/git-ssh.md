@@ -116,12 +116,12 @@ in order, as one journey in `$S/work`:
   `git-upload-pack 'acme/widgets.git'`, never `acme/gadgets.git`.
 - `git-push-github-rejects-some`: an `update` hook in the fake's bare repo
   declines `agent/declined`, standing in for a GitHub ruleset. A push of
-  `agent/taken` and `agent/declined` logs `level=WARN msg=pushed
-  refs=[refs/heads/agent/taken]` with `rejected=` naming `agent/declined`
-  and GitHub's `hook declined`, and no `msg=refused`. The ledger records
+  `agent/taken` and `agent/declined` logs `"level":"WARN"`, `"msg":"pushed"`,
+  `"refs":["refs/heads/agent/taken"]`, with `"rejected"` naming `agent/declined`
+  and GitHub's `hook declined`, and no `"msg":"refused"`. The ledger records
   `agent/taken` only.
 - `git-push-github-rejects-all`: a push of `agent/declined` alone logs
-  `level=WARN msg=rejected refs=[]` with the same `rejected=`, and the
+  `"level":"WARN"`, `"msg":"rejected"`, `"refs":[]` with the same `"rejected"`, and the
   ledger still lacks it. The case then removes the hook and deletes
   `agent/taken`.
 - `git-delete-own`: deletes `agent/fix`.
@@ -154,12 +154,12 @@ with `up.sh` before running `ssh` again.
   --state-dir`: the ledger in `branches.jsonl` and pushed packs in
   `spool/`. Without the flag it would use the live state dir
   (`/var/lib/hallpass` on Linux, `/var/db/hallpass` on macOS), fail to
-  write it, and log `msg="ledger write failed; after a restart agents
+  write it, and log `"msg":"ledger write failed; after a restart agents
   can't update this branch"`. `drive.sh` fails any run whose `broker.log`
   has that line.
 - A pushed pack waits in the spool while the broker checks it. The broker
   unlinks each file as soon as it makes it, so the directory looks empty
-  even mid-push. A broker that can't open the spool logs `msg="push spool
+  even mid-push. A broker that can't open the spool logs `"msg":"push spool
   didn't open; pushes that carry commits will be refused"` and refuses
   every push with a pack.
 - An agent may update a branch only from the tip it last pushed. If

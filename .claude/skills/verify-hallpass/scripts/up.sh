@@ -153,8 +153,8 @@ EOF
 # --state-dir its branch ledger and push spool.
 nohup env HALLPASS_RUN_DIR="$S/run" "$S/bin/hallpass" serve --config "$S/hallpass.toml" --state-dir "$S/state" > "$S/evidence/broker.log" 2>&1 &
 echo $! > "$S/broker.pid"
-for _ in $(seq 50); do grep -q 'msg=serving' "$S/evidence/broker.log" 2>/dev/null && break; sleep 0.1; done
-grep -q 'msg=serving token=true ssh=true signing=true' "$S/evidence/broker.log" || {
+for _ in $(seq 50); do grep -qF '"msg":"serving"' "$S/evidence/broker.log" 2>/dev/null && break; sleep 0.1; done
+grep -qF '"msg":"serving","token":true,"ssh":true,"signing":true' "$S/evidence/broker.log" || {
   echo "up.sh: broker didn't come up with token and signing; see $S/evidence/broker.log" >&2; cat "$S/evidence/broker.log" >&2; exit 1; }
 
 # Client side: what hallpass install writes, pointed at the scratch sockets,

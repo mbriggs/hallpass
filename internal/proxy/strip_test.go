@@ -81,16 +81,26 @@ func TestStripsCloneTokensAtAnyDepth(t *testing.T) {
 	}
 }
 
+func mustServer(t *testing.T, opts Options) *Server {
+	t.Helper()
+	srv, err := NewServer(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // ghClient serves the gh socket in front of api, for the token's user
 // mbriggs, with repo in the allowlist, and returns a client for it.
 func ghClient(t *testing.T, api string, repo config.Repo) *http.Client {
 	t.Helper()
-	return serveGH(t, "unix", &Server{
+	return serveGH(t, "unix", mustServer(t, Options{
 		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}, Repos: []config.Repo{repo}, APIURL: api},
-		Token:     testToken,
+		Token:     []byte(testToken),
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
-	})
+	}))
 }
 
 // serveGH serves srv's gh socket on a new Unix socket, or on loopback TCP

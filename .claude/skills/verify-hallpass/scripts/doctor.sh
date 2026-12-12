@@ -34,5 +34,5 @@ if echo "$st" | grep -q "^token:    classic PAT for verifier" && echo "$st" | gr
   ok "status --check: token and SSH key confirmed with the fake, signing key loaded"
 else bad "status --check:"; echo "$st" | sed 's/^/      /'; fi
 
-grep -q 'level=ERROR' "$S/evidence/broker.log" && bad "broker.log has errors: $(grep level=ERROR "$S/evidence/broker.log" | tail -1)" || ok "broker.log has no errors"
+grep -qF '"level":"ERROR"' "$S/evidence/broker.log" && bad "broker.log has errors: $(grep -F '"level":"ERROR"' "$S/evidence/broker.log" | tail -1)" || ok "broker.log has no errors"
 exit $fail

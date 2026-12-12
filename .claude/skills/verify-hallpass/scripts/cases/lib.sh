@@ -48,9 +48,9 @@ restart_broker() {
   local pid; pid=$(cat "$S/broker.pid")
   case "$(ps -o command= -p "$pid")" in *"$S"*) kill "$pid" ;; *) fail "pid $pid isn't this scratch broker"; return 1 ;; esac
   while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
-  local before; before=$(grep -c 'msg=serving' "$S/evidence/broker.log")
+  local before; before=$(grep -cF '"msg":"serving"' "$S/evidence/broker.log")
   nohup env HALLPASS_RUN_DIR="$S/run" "$S/bin/hallpass" serve --config "$S/hallpass.toml" --state-dir "$S/state" >> "$S/evidence/broker.log" 2>&1 &
   echo $! > "$S/broker.pid"
-  for _ in $(seq 50); do [ "$(grep -c 'msg=serving' "$S/evidence/broker.log")" -gt "$before" ] && return 0; sleep 0.1; done
+  for _ in $(seq 50); do [ "$(grep -cF '"msg":"serving"' "$S/evidence/broker.log")" -gt "$before" ] && return 0; sleep 0.1; done
   fail "the broker didn't come back"; return 1
 }

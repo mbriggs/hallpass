@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 )
 
 // CurrentName follows GitHub's redirect for a renamed repo to its new name,
@@ -47,9 +47,9 @@ func TestCurrentName(t *testing.T) {
 	}))
 	defer up.Close()
 	api = up.URL + "/api"
-	s := &Server{Config: &config.Config{APIURL: api}, Token: testToken, Log: slog.New(slog.DiscardHandler)}
+	s := mustServer(t, Options{Config: &config.Config{APIURL: api}, Token: []byte(testToken), Log: slog.New(slog.DiscardHandler)})
 	name := func(r string) (string, error) {
-		repo, _ := github.ParseRepo(r)
+		repo, _ := gitref.ParseRepo(r)
 		cur, err := s.CurrentName(context.Background(), repo)
 		return cur.String(), err
 	}

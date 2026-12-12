@@ -6,9 +6,9 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/client"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/wire"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -25,7 +25,7 @@ func signCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := client.Ask(config.Socket("hallpass"), broker.Request{Op: "sign", Data: data})
+	resp, err := client.Ask(config.Socket("hallpass"), wire.Request{Op: "sign", Data: data})
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func brokerKey(path string) bool {
 	if err != nil {
 		return false
 	}
-	resp, err := client.Ask(config.Socket("hallpass"), broker.Request{Op: "status"})
+	resp, err := client.Ask(config.Socket("hallpass"), wire.Request{Op: "status"})
 	if err != nil || resp.Status.Signing == nil {
 		return false
 	}

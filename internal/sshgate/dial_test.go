@@ -27,11 +27,29 @@ func refused(t *testing.T) string {
 	return addr
 }
 
+func mustServer(t *testing.T, opts Options) *Server {
+	t.Helper()
+	s, err := NewServer(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestNewServerRejectsBadHostKey(t *testing.T) {
+	if _, err := NewServer(Options{HostKeys: []string{"not-a-valid-key"}}); err == nil {
+		t.Fatal("NewServer accepted a malformed host key")
+	}
+	if _, err := NewServer(Options{HostKeys: []string{}}); err == nil {
+		t.Fatal("NewServer accepted an empty host key list")
+	}
+}
+
 func TestDialFallsBackWhenAnAddressRefuses(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	blocked := refused(t)
 	addr, hostKey := greeter(t, true, githubGreeting)
-	s := &Server{Signer: key, Addrs: []string{blocked, addr}, HostKeys: []string{hostKey}}
+	s := mustServer(t, Options{Signer: key, Addrs: []string{blocked, addr}, HostKeys: []string{hostKey}})
 	login, via, err := s.Check()
 	if err != nil || login != "octocat" || via != addr {
 		t.Fatalf("Check = %q, %q, %v; want octocat at %s", login, via, err, addr)
@@ -46,7 +64,7 @@ func TestDialPinsTheFallbacksHostKey(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	addr, _ := greeter(t, true, githubGreeting)
 	_, otherKey := greeter(t, true, githubGreeting)
-	s := &Server{Signer: key, Addrs: []string{refused(t), addr}, HostKeys: []string{otherKey}}
+	s := mustServer(t, Options{Signer: key, Addrs: []string{refused(t), addr}, HostKeys: []string{otherKey}})
 	if login, _, err := s.Check(); err == nil || !strings.Contains(err.Error(), "host key doesn't match") {
 		t.Fatalf("Check = %q, %v; want a host key refusal", login, err)
 	}
@@ -56,24 +74,16 @@ func TestDialDoesNotFallBackPastAHostKeyMismatch(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	wrong, _ := greeter(t, true, githubGreeting)
 	right, hostKey := greeter(t, true, githubGreeting)
-	s := &Server{Signer: key, Addrs: []string{wrong, right}, HostKeys: []string{hostKey}}
+	s := mustServer(t, Options{Signer: key, Addrs: []string{wrong, right}, HostKeys: []string{hostKey}})
 	if login, via, err := s.Check(); err == nil || !strings.Contains(err.Error(), "host key doesn't match") {
 		t.Fatalf("Check = %q at %s, %v; want the first address's host key refusal", login, via, err)
 	}
 }
 
 func TestDialDefaultsToBothGitHubAddresses(t *testing.T) {
-	if got := (&Server{}).order(); !slices.Equal(got, []string{"github.com:22", "ssh.github.com:443"}) {
+	if got := mustServer(t, Options{}).order(); !slices.Equal(got, []string{"github.com:22", "ssh.github.com:443"}) {
 		t.Errorf("default addresses = %v", got)
 	}
-}
-
-// shorten sets the dial budgets for one test.
-func shorten(t *testing.T, quick, full time.Duration) {
-	t.Helper()
-	q, f := quickDial, fullDial
-	quickDial, fullDial = quick, full
-	t.Cleanup(func() { quickDial, fullDial = q, f })
 }
 
 // listener accepts connections and hands each to serve, closing them all
@@ -116,11 +126,15 @@ func silent(t *testing.T) string {
 }
 
 func TestDialFallsBackPastAnAddressThatAcceptsAndGoesSilent(t *testing.T) {
-	shorten(t, 200*time.Millisecond, 5*time.Second)
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	quiet := silent(t)
 	addr, hostKey := greeter(t, true, githubGreeting)
-	s := &Server{Signer: key, Addrs: []string{quiet, addr}, HostKeys: []string{hostKey}}
+	s := mustServer(t, Options{
+		Signer:   key,
+		Addrs:    []string{quiet, addr},
+		HostKeys: []string{hostKey},
+		Limits:   Limits{QuickDial: 200 * time.Millisecond, FullDial: 5 * time.Second},
+	})
 	start := time.Now()
 	login, via, err := s.Check()
 	if err != nil || login != "octocat" || via != addr {
@@ -146,7 +160,7 @@ func TestDialFallsBackPastAnAddressThatDoesNotSpeakSSH(t *testing.T) {
 			key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 			bad := listener(t, serve)
 			addr, hostKey := greeter(t, true, githubGreeting)
-			s := &Server{Signer: key, Addrs: []string{bad, addr}, HostKeys: []string{hostKey}}
+			s := mustServer(t, Options{Signer: key, Addrs: []string{bad, addr}, HostKeys: []string{hostKey}})
 			if login, via, err := s.Check(); err != nil || login != "octocat" || via != addr {
 				t.Fatalf("Check = %q, %q, %v; want octocat at %s", login, via, err, addr)
 			}
@@ -155,9 +169,13 @@ func TestDialFallsBackPastAnAddressThatDoesNotSpeakSSH(t *testing.T) {
 }
 
 func TestDialGivesUpWhenEveryAddressIsSilent(t *testing.T) {
-	shorten(t, 200*time.Millisecond, 300*time.Millisecond)
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	s := &Server{Signer: key, Addrs: []string{silent(t), silent(t)}, HostKeys: []string{GitHubHostKeys[0]}}
+	s := mustServer(t, Options{
+		Signer:   key,
+		Addrs:    []string{silent(t), silent(t)},
+		HostKeys: []string{GitHubHostKeys[0]},
+		Limits:   Limits{QuickDial: 200 * time.Millisecond, FullDial: 300 * time.Millisecond},
+	})
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -190,7 +208,7 @@ func TestDialReportsGitHubRefusingTheKey(t *testing.T) {
 	refusing := listener(t, func(c net.Conn) { _, _, _, _ = ssh.NewServerConn(c, cfg) })
 	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hs.PublicKey())))
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	s := &Server{Signer: key, Addrs: []string{refusing, refused(t)}, HostKeys: []string{hostKey}}
+	s := mustServer(t, Options{Signer: key, Addrs: []string{refusing, refused(t)}, HostKeys: []string{hostKey}})
 	if login, _, err := s.Check(); err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
 		t.Fatalf("Check = %q, %v; want the authentication failure", login, err)
 	}

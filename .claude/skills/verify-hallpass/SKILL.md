@@ -88,7 +88,7 @@ bare repo `acme/widgets` (branches `main` and `colleague`, and
 `.github/workflows/ci.yml`), copies of it as `acme/readonly` and the
 unallowlisted `acme/private`, and the public `octo/public`, and starts
 both processes. It prints the scratch dir once the broker logs
-`msg=serving` with `token=true ssh=true signing=true`, and fails loudly
+`"msg":"serving"` with `"token":true`, `"ssh":true`, `"signing":true`, and fails loudly
 otherwise. The allowlist is `acme/widgets` (write), `acme/readonly` (read),
 and `acme/gadgets`, which the fake answers as widgets's old name. The config
 also sets `protected_branches = ["release/*"]`, and `protected_paths`:
@@ -116,7 +116,7 @@ Read-only. It checks that both pids are alive and that their command lines
 name `$S`, that all three sockets exist, that the broker binary matches
 `bin/hallpass`, and that the fake refuses requests without the token. It
 then runs `hallpass status --check` and checks `broker.log` for
-`level=ERROR`. Exit 0 means it's worth driving. Run it first whenever
+`"level":"ERROR"`. Exit 0 means it's worth driving. Run it first whenever
 anything looks off.
 
 To check the live install without changing it: `/opt/hallpass/bin/hallpass
@@ -166,15 +166,15 @@ How each client reaches the scratch broker, for writing a case:
 Everything goes in `$S/evidence/`. `down.sh` keeps that directory and
 deletes the rest of `$S`.
 
-- `broker.log`: the broker's slog output, one `msg=allowed`, `msg=refused`,
-  or `msg=pushed` line per request (`msg=signed` for a signature), with uid,
-  pid, and process chain first and then the request's own fields, as in
-  `msg=refused via=gh uid=1000 pid=... procs=... reason=...`. Match on
-  `msg=refused` and the reason separately. A push where GitHub rejected
-  some refs logs `level=WARN msg=pushed`, and one where it rejected every
-  ref logs `msg=rejected`. Both carry `rejected=`, JSON listing each ref
+- `broker.log`: the broker's JSONL slog output, one `"msg":"allowed"`, `"msg":"refused"`,
+  or `"msg":"pushed"` JSON object per request (`"msg":"signed"` for a signature), with `uid`,
+  `pid`, and process chain first and then the request's own fields, as in
+  `{"level":"WARN","msg":"refused","via":"gh","uid":1000,"pid":...,"procs":...,"reason":...}`. Match on
+  `"msg":"refused"` and the reason separately. A push where GitHub rejected
+  some refs logs `"level":"WARN"` with `"msg":"pushed"`, and one where it rejected every
+  ref logs `"msg":"rejected"`. Both carry `"rejected":[...]`, a JSON array listing each ref
   and GitHub's reason. A push that fails before the checks, as when GitHub
-  sends no ref list, logs `level=WARN msg=failed reason=...`. These are the lines
+  sends no ref list, logs `"level":"WARN"` with `"msg":"failed"` and `"reason":...`. These are the lines
   the live broker writes to `journalctl -u hallpass` on Linux and
   `/var/log/hallpass.log` on macOS.
 - `github-requests.jsonl`: every request that reached the fake, with
@@ -223,7 +223,7 @@ run to the corpus, which keeps allowed requests and operation refusals and
 skips refusals by design:
 
 ```sh
-python3 -I .claude/skills/verify-hallpass/scripts/gh-matrix-corpus.py tmp/matrix.jsonl internal/policy/testdata/gh-2.98.0-capture.jsonl
+python3 -I .claude/skills/verify-hallpass/scripts/gh-matrix-corpus.py tmp/matrix.jsonl internal/apipolicy/testdata/gh-2.98.0-capture.jsonl
 ```
 
 `TestGHCorpus` and `TestRESTCorpus`, both in `make test`, then require every

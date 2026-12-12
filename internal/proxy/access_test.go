@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/peer"
 )
 
 // The broker's own check decides who may use the gh socket: a uid the config
@@ -35,12 +35,12 @@ func TestRefusesUnpermittedPeers(t *testing.T) {
 		{"tcp", []uint32{0, me}, 403},
 	} {
 		cfg := &config.Config{UIDs: c.uids, Token: &config.Token{Login: "mbriggs"}, Repos: []config.Repo{{Match: "acme/widgets"}}, APIURL: up.URL}
-		client := serveGH(t, c.network, &Server{
+		client := serveGH(t, c.network, mustServer(t, Options{
 			Config:    cfg,
-			Token:     testToken,
+			Token:     []byte(testToken),
 			Log:       slog.New(slog.DiscardHandler),
-			Permitted: (&broker.Server{Config: cfg}).Permitted,
-		})
+			Permitted: func(p peer.Peer) bool { return p.Permitted(cfg.UIDs) },
+		}))
 		resp, err := client.Get("http://api.github.com/repos/acme/widgets")
 		if err != nil {
 			t.Fatal(err)

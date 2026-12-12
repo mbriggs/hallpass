@@ -70,13 +70,13 @@ func TestGraphQLLogsRepos(t *testing.T) {
 	}))
 	t.Cleanup(up.Close)
 	logs := &lockedBuffer{}
-	client := serveGH(t, "unix", &Server{
+	client := serveGH(t, "unix", mustServer(t, Options{
 		Config: &config.Config{Token: &config.Token{Login: "mbriggs"}, APIURL: up.URL,
 			Repos: []config.Repo{{Match: "acme/widgets"}, {Match: "acme/gadgets"}}},
-		Token:     testToken,
-		Log:       slog.New(slog.NewTextHandler(logs, nil)),
+		Token:     []byte(testToken),
+		Log:       slog.New(slog.NewJSONHandler(logs, nil)),
 		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
-	})
+	}))
 
 	for i, c := range []struct {
 		name, query string

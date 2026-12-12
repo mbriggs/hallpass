@@ -17,14 +17,14 @@ import (
 
 	"github.com/vektah/gqlparser/v2"
 
+	"github.com/mbriggs/hallpass/internal/apipolicy"
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/op"
 	"github.com/mbriggs/hallpass/internal/peer"
-	"github.com/mbriggs/hallpass/internal/policy"
 )
 
 func TestResolveQueryMatchesSchema(t *testing.T) {
-	s, err := policy.Schema()
+	s, err := apipolicy.Schema()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,12 +92,12 @@ func TestGHThroughBroker(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
-		srv := &Server{
+		srv := mustServer(t, Options{
 			Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}, Repos: repos, APIURL: up.URL},
-			Token:     testToken,
+			Token:     []byte(testToken),
 			Log:       slog.New(slog.DiscardHandler),
 			Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
-		}
+		})
 		go srv.ServeGH(ln)
 
 		cfgDir := filepath.Join(tmp, name)
@@ -182,7 +182,7 @@ func TestResolveAsksEveryTime(t *testing.T) {
 		io.WriteString(w, `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"`+repo+`"},"viewerDidAuthor":true}]}}`)
 	}))
 	t.Cleanup(up.Close)
-	s := &Server{Config: &config.Config{APIURL: up.URL}, Token: testToken}
+	s := mustServer(t, Options{Config: &config.Config{APIURL: up.URL}, Token: []byte(testToken)})
 	if n, err := s.resolve(t.Context(), []string{"I_1"}); err != nil || n["I_1"].Repo.String() != "acme/widgets" {
 		t.Fatalf("first resolve: %v, %v", n, err)
 	}

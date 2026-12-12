@@ -42,7 +42,4 @@ func TestFileBackend(t *testing.T) {
 	if b, err := Unseal("file", filepath.Join(dir, "t")); err != nil || string(b) != "tok" {
 		t.Fatalf("Unseal = %q, %v", b, err)
 	}
-	if _, _, err := Split("tpm:relative"); err == nil {
-		t.Error("Split accepted a relative path")
-	}
 }

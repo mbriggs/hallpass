@@ -51,7 +51,7 @@ func TestFixtureParses(t *testing.T) {
 }
 
 func TestParseFields(t *testing.T) {
-	line := `time=2026-11-10T07:20:08.634-05:00 level=WARN msg=refused via=gh uid=501 pid=36445 procs="gh < bash" repo=acme/widgets route="PUT pulls/#/merge" reason="agents may not merge PRs in acme/widgets. To allow it: sudo /opt/hallpass/bin/hallpass policy allow pr.merge --repo acme/widgets"`
+	line := `{"time":"2026-11-10T07:20:08.634-05:00","level":"WARN","msg":"refused","via":"gh","uid":501,"pid":36445,"procs":"gh < bash","repo":"acme/widgets","route":"PUT pulls/#/merge","reason":"agents may not merge PRs in acme/widgets. To allow it: sudo /opt/hallpass/bin/hallpass policy allow pr.merge --repo acme/widgets"}`
 	r, ok := Parse(line)
 	if !ok {
 		t.Fatal("didn't parse")
@@ -79,10 +79,11 @@ func TestParseSkipsOtherLines(t *testing.T) {
 		"panic: runtime error: index out of range [3] with length 3",
 		"goroutine 1 [running]:",
 		"\tmain.main()",
-		`time=2026-11-10T07:20:08.634-05:00 level=INFO`,
-		`time=yesterday level=INFO msg=allowed`,
-		`time=2026-11-10T07:20:08.634-05:00 level=INFO msg="unterminated`,
-		`time=2026-11-10T07:20:08.634-05:00 level=INFO msg=allowed junk`,
+		`{"time":"2026-11-10T07:20:08.634-05:00","level":"INFO"}`,
+		`{"time":"yesterday","level":"INFO","msg":"allowed"}`,
+		`{"time":"2026-11-10T07:20:08.634-05:00","level":"INFO","msg":"unterminated`,
+		`{"time":"2026-11-10T07:20:08.634-05:00","level":"INFO","msg":"allowed"} junk`,
+		`time=2026-11-10T07:20:08.634-05:00 level=INFO msg=allowed`,
 		"",
 	} {
 		if r, ok := Parse(line); ok {
@@ -92,7 +93,7 @@ func TestParseSkipsOtherLines(t *testing.T) {
 }
 
 func TestRefusalsOfPush(t *testing.T) {
-	line := `time=2026-11-10T07:20:11.203-05:00 level=WARN msg=refused via=ssh uid=501 pid=1 procs=git repo=acme/widgets op=receive-pack reason=push refs="map[refs/heads/main:main is the default branch; push another branch and open a PR. To allow it: sudo /opt/hallpass/bin/hallpass policy allow push.default --repo acme/widgets refs/tags/v1:agents can't push tags]"`
+	line := `{"time":"2026-11-10T07:20:11.203-05:00","level":"WARN","msg":"refused","via":"ssh","uid":501,"pid":1,"procs":"git","repo":"acme/widgets","op":"receive-pack","reason":"push","refs":[{"ref":"refs/heads/main","reason":"main is the default branch; push another branch and open a PR. To allow it: sudo /opt/hallpass/bin/hallpass policy allow push.default --repo acme/widgets"},{"ref":"refs/tags/v1","reason":"agents can't push tags"}]}`
 	r, ok := Parse(line)
 	if !ok {
 		t.Fatal("didn't parse")
@@ -109,6 +110,7 @@ func TestRefusalsOfPush(t *testing.T) {
 		t.Errorf("Line: %s", l)
 	}
 	// A refs attr in some other form keeps the reason as logged.
+	r.Attrs[len(r.Attrs)-1].Raw = `"something else"`
 	r.Attrs[len(r.Attrs)-1].Value = "something else"
 	if got := r.Refusals(); len(got) != 1 || got[0].Reason != "push" {
 		t.Errorf("unparsed refs: %q", got)
@@ -213,7 +215,7 @@ func TestSummary(t *testing.T) {
 // A GraphQL request that touches several repos logs them joined by commas.
 // --repo matches any of them, and the summary keeps the set together.
 func TestMultiRepo(t *testing.T) {
-	r, ok := Parse(`time=2026-11-10T07:20:08Z level=WARN msg=refused via=gh uid=501 pid=1 procs=gh graphql=repository,node repo=acme/widgets,acme/secret reason="node is in acme/secret, which isn't in hallpass's allowlist"`)
+	r, ok := Parse(`{"time":"2026-11-10T07:20:08Z","level":"WARN","msg":"refused","via":"gh","uid":501,"pid":1,"procs":"gh","graphql":"repository,node","repo":"acme/widgets,acme/secret","reason":"node is in acme/secret, which isn't in hallpass's allowlist"}`)
 	if !ok {
 		t.Fatal("didn't parse")
 	}
@@ -234,14 +236,14 @@ func TestMultiRepo(t *testing.T) {
 func TestSummaryCounts(t *testing.T) {
 	at := func(m int) time.Time { return time.Date(2026, 11, 10, 9, m, 0, 0, time.UTC) }
 	rec := func(m int, repo, reason string) Record {
-		return Record{Time: at(m), Level: "WARN", Msg: "refused", Attrs: []Attr{{"repo", repo}, {"reason", reason}}}
+		return Record{Time: at(m), Level: "WARN", Msg: "refused", Attrs: []Attr{{Key: "repo", Value: repo}, {Key: "reason", Value: reason}}}
 	}
 	got := Summarize([]Record{
 		rec(1, "acme/a", "no"),
 		rec(2, "acme/b", "no"),
 		rec(3, "ACME/A", "no"),
 		rec(4, "acme/a", "never"),
-		{Time: at(5), Msg: "allowed", Attrs: []Attr{{"repo", "acme/a"}}},
+		{Time: at(5), Msg: "allowed", Attrs: []Attr{{Key: "repo", Value: "acme/a"}}},
 	})
 	want := []Group{
 		{Repo: "acme/a", Reason: "no", Count: 2, Last: at(3)},
@@ -278,7 +280,7 @@ var hostile = []string{
 // one raw.
 func TestHostileRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	for _, v := range hostile {
 		log.Warn("refused", "via", "gh", "uid", 501, "procs", v, "repo", v, "route", v, "reason", v, v, v)
 	}
@@ -292,7 +294,8 @@ func TestHostileRoundTrip(t *testing.T) {
 		if !ok {
 			t.Fatalf("line %d didn't parse: %q", i, line)
 		}
-		v := hostile[i]
+		// JSON replaces each invalid UTF-8 byte with U+FFFD.
+		v := replaceInvalidUTF8(hostile[i])
 		for _, k := range []string{"procs", "repo", "route", "reason"} {
 			if r.Get(k) != v {
 				t.Errorf("%s = %q, want %q", k, r.Get(k), v)
@@ -308,6 +311,18 @@ func TestHostileRoundTrip(t *testing.T) {
 	for l := range strings.SplitSeq(strings.TrimSuffix(sum.String(), "\n"), "\n") {
 		assertPrintable(t, l)
 	}
+}
+
+// replaceInvalidUTF8 replaces each invalid UTF-8 byte with U+FFFD, matching
+// encoding/json and slog.JSONHandler.
+func replaceInvalidUTF8(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
 }
 
 // assertPrintable fails if s holds anything but printable runes.
@@ -343,8 +358,8 @@ func TestCleanKeepsPrintable(t *testing.T) {
 }
 
 func TestScanSkipsLongLines(t *testing.T) {
-	good := `time=2026-11-10T07:20:08.634-05:00 level=INFO msg=allowed via=gh`
-	in := good + "\n" + "time=" + strings.Repeat("x", maxLine+10) + "\n" + good
+	good := `{"time":"2026-11-10T07:20:08.634-05:00","level":"INFO","msg":"allowed","via":"gh"}`
+	in := good + "\n" + `{"time":"` + strings.Repeat("x", maxLine+10) + `"}` + "\n" + good
 	var n int
 	lines, err := Scan(strings.NewReader(in), Filter{}, func(Record) { n++ })
 	if err != nil || lines != 3 || n != 2 {
@@ -383,9 +398,9 @@ func FuzzParse(f *testing.F) {
 		f.Add(l)
 	}
 	for _, v := range hostile {
-		f.Add(`time=2026-11-10T07:20:08Z level=WARN msg=refused reason=push refs="map[refs/heads/` + v + `:` + v + `]"`)
+		f.Add(`{"time":"2026-11-10T07:20:08Z","level":"WARN","msg":"refused","reason":"push","refs":[{"ref":"refs/heads/` + v + `","reason":"` + v + `"}]}`)
 	}
-	f.Add(`time=2026-11-10T07:20:08Z level=WARN msg=pushed via=ssh refs=[refs/heads/a] rejected="[{\"ref\":\"refs/heads/b\",\"reason\":\"\\u001b[31m\"}]" rejected_more=2`)
+	f.Add(`{"time":"2026-11-10T07:20:08Z","level":"WARN","msg":"pushed","via":"ssh","refs":["refs/heads/a"],"rejected":[{"ref":"refs/heads/b","reason":"\u001b[31m"}],"rejected_more":2}`)
 	f.Fuzz(func(t *testing.T, line string) {
 		r, ok := Parse(line)
 		if !ok {

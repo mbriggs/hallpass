@@ -10,11 +10,11 @@ disable-model-invocation: true
 mutates the package's code one change at a time, and runs the whole test
 suite against each mutant. It prints the mutants no test caught and writes
 every mutant's status to `tmp/mutate-<pkg>.json`. Run it in a lane: see the
-[worktree](../worktree/SKILL.md) skill. `internal/policy` takes about 8
-minutes, so run it in the background, and run one package at a time:
+[worktree](../worktree/SKILL.md) skill. `internal/apipolicy` and `internal/gitpolicy` together take about 8
+minutes, so run in the background, and run one package at a time:
 two runs at once slow each other into false timeouts.
 
-The last audit of `internal/policy` left 23 mutants alive, all equivalent,
+The last audit of the policy packages left 23 mutants alive, all equivalent,
 most of them off-by-one moves of size and depth caps. A count well above that means new code or a weakened
 test.
 
@@ -37,7 +37,7 @@ If there is one, raise `GREMLINS_VERSION` to it, run `make bin/gremlins-<version
 and dry-run it:
 
 ```
-bin/gremlins-<version> unleash --dry-run --invert-logical --invert-loopctrl ./internal/policy
+bin/gremlins-<version> unleash --dry-run --invert-logical --invert-loopctrl ./internal/apipolicy ./internal/gitpolicy
 ```
 
 v0.6.0 reports 65 mutants NOT COVERED there, and a build with the fix
@@ -53,8 +53,8 @@ survivor.
 
 ## Packages
 
-Audit the packages that decide what an agent may do: `internal/policy`,
-`internal/proxy`, `internal/sshgate`. Elsewhere most survivors are wiring,
+Audit the packages that decide what an agent may do: `internal/apipolicy`,
+`internal/gitpolicy`, `internal/proxy`, `internal/sshgate`. Elsewhere most survivors are wiring,
 error text, and TPM calls, and aren't worth the triage.
 
 ## Reading the report

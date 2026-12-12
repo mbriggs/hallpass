@@ -11,9 +11,9 @@ import (
 	"text/tabwriter"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitpolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
-	"github.com/mbriggs/hallpass/internal/policy"
 	"github.com/mbriggs/hallpass/internal/system"
 	"golang.org/x/term"
 )
@@ -243,7 +243,7 @@ func policyShow(args []string) error {
 		}
 		fmt.Println()
 		fmt.Println("Hard denies, like secrets, settings, and workflow edits, aren't operations or API reads, so no policy allows them.")
-		layers := []config.PathLayer{{From: "built in", Paths: policy.Guarded}}
+		layers := []config.PathLayer{{From: "built in", Paths: gitpolicy.GuardedPaths()}}
 		if len(cfg.ProtectedPaths) > 0 {
 			layers = append(layers, config.PathLayer{From: "global", Paths: cfg.ProtectedPaths})
 		}
@@ -256,7 +256,7 @@ func policyShow(args []string) error {
 		return nil
 	}
 
-	repo, err := github.ParseRepo(strings.TrimPrefix(strings.TrimPrefix(args[0], "https://github.com/"), "github.com/"))
+	repo, err := gitref.ParseRepo(strings.TrimPrefix(strings.TrimPrefix(args[0], "https://github.com/"), "github.com/"))
 	if err != nil {
 		return err
 	}
@@ -294,7 +294,7 @@ func policyShow(args []string) error {
 		fmt.Printf("\nAPI fields, every repo:%s", api)
 	}
 	fmt.Println()
-	printProtected(append([]config.PathLayer{{From: "built in", Paths: policy.Guarded}}, cfg.PathLayers(repo)...))
+	printProtected(append([]config.PathLayer{{From: "built in", Paths: gitpolicy.GuardedPaths()}}, cfg.PathLayers(repo)...))
 	return nil
 }
 

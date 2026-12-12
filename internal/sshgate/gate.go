@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -20,10 +21,11 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitpolicy"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
 	"github.com/mbriggs/hallpass/internal/peer"
-	"github.com/mbriggs/hallpass/internal/policy"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // GitHubHostKeys are the keys GitHub publishes at api.github.com/meta. The
@@ -34,12 +36,12 @@ var GitHubHostKeys = []string{
 	"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=",
 }
 
-// Server serves the SSH socket.
-type Server struct {
+// Options configures the SSH gate server.
+type Options struct {
 	Config *config.Config
 	Signer crypto.Signer
 	Ledger *Ledger
-	OwnPR  func(context.Context, github.Repo, string, string) bool
+	OwnPR  func(context.Context, gitref.Repo, string, string) bool
 	// Spool holds each pushed pack while the gate checks it. Without one,
 	// the gate refuses pushes that carry a pack.
 	Spool     *Spool
@@ -53,16 +55,76 @@ type Server struct {
 	// an old name left by a rename or transfer only when the allowlist
 	// covers the new name too. Nil, as on a machine with no token, skips
 	// the check.
-	CurrentName func(context.Context, github.Repo) (github.Repo, error)
+	CurrentName func(context.Context, gitref.Repo) (gitref.Repo, error)
 	// GitURL is where the gate fetches repos outside the allowlist, without
 	// a credential. It defaults to DefaultGitURL; tests point it at a local
 	// server.
 	GitURL string
+	Limits Limits
+}
 
-	limits limits
-	// checks holds a slot for each push the gate is checking.
-	checks chan struct{}
-	// anonymous holds a slot for each fetch without a credential.
+// Limits bounds the gate's connections, checks, and upstream dial budgets.
+// Zero fields take defaults.
+type Limits struct {
+	Conns      int
+	HeaderWait time.Duration
+	Idle       time.Duration
+	Checks     int
+	CheckWait  time.Duration
+	Anonymous  int
+	// QuickDial is the dial+SSH handshake budget for addresses that have a
+	// fallback after them; FullDial is the budget for the last address and
+	// Check's post-handshake timeout.
+	QuickDial time.Duration
+	FullDial  time.Duration
+}
+
+func (l Limits) withDefaults() Limits {
+	if l.Conns <= 0 {
+		l.Conns = 64
+	}
+	if l.HeaderWait <= 0 {
+		l.HeaderWait = 10 * time.Second
+	}
+	if l.Idle <= 0 {
+		l.Idle = 10 * time.Minute
+	}
+	if l.Checks <= 0 {
+		l.Checks = 1
+	}
+	if l.CheckWait <= 0 {
+		l.CheckWait = 2 * time.Minute
+	}
+	if l.Anonymous <= 0 {
+		l.Anonymous = 16
+	}
+	if l.QuickDial <= 0 {
+		l.QuickDial = 5 * time.Second
+	}
+	if l.FullDial <= 0 {
+		l.FullDial = 20 * time.Second
+	}
+	return l
+}
+
+// Server serves the SSH socket.
+type Server struct {
+	cfg         *config.Snapshot
+	sshSigner   ssh.Signer
+	ledger      *Ledger
+	ownPR       func(context.Context, gitref.Repo, string, string) bool
+	spool       *Spool
+	log         *slog.Logger
+	permitted   func(peer.Peer) bool
+	addrs       []string
+	pinnedKeys  []ssh.PublicKey
+	hostKeyAlgs []string
+	currentName func(context.Context, gitref.Repo) (gitref.Repo, error)
+	gitBase     *url.URL
+
+	limits    Limits
+	slots     chan struct{}
+	checks    chan struct{}
 	anonymous chan struct{}
 
 	mu sync.Mutex
@@ -75,56 +137,82 @@ type Server struct {
 // them: port 22, then port 443 for networks that block 22.
 var GitHubAddrs = []string{"github.com:22", "ssh.github.com:443"}
 
-// An address that has another after it gets quickDial to connect and finish
-// the SSH handshake; the last one tried gets fullDial. Tests shorten them.
-var (
-	quickDial = 5 * time.Second
-	fullDial  = 20 * time.Second
-)
-
-// limits bounds the gate's connections: how many it serves at once, how
-// long a client has to send its header, and how long a connection may go
-// with nothing moving in either direction. It also bounds how many pushes
-// the gate checks at once, since each check can hold about 2 GB, and how
-// long a push waits for its turn, and how many of the connections may be
-// fetches without a credential, so those leave room for the allowlist's
-// repos. Zero fields take the defaults; tests set tighter ones.
-type limits struct {
-	conns      int
-	headerWait time.Duration
-	idle       time.Duration
-	checks     int
-	checkWait  time.Duration
-	anonymous  int
-}
-
-func (l limits) withDefaults() limits {
-	if l.conns == 0 {
-		l.conns = 64
+// NewServer validates opts, pre-parses pinned host keys and the SSH signer,
+// and allocates concurrency semaphores upfront.
+func NewServer(opts Options) (*Server, error) {
+	keys := opts.HostKeys
+	if keys == nil {
+		keys = GitHubHostKeys
 	}
-	if l.headerWait == 0 {
-		l.headerWait = 10 * time.Second
+	if len(keys) == 0 {
+		return nil, errors.New("sshgate: at least one host key is required")
 	}
-	if l.idle == 0 {
-		l.idle = 10 * time.Minute
+	pinned := make([]ssh.PublicKey, 0, len(keys))
+	algs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k))
+		if err != nil {
+			return nil, fmt.Errorf("sshgate: parse host key: %w", err)
+		}
+		pinned = append(pinned, pk)
+		algs = append(algs, pk.Type())
 	}
-	if l.checks == 0 {
-		l.checks = 1
+	var sshSigner ssh.Signer
+	if opts.Signer != nil {
+		var err error
+		if sshSigner, err = ssh.NewSignerFromSigner(opts.Signer); err != nil {
+			return nil, fmt.Errorf("sshgate: wrap SSH signer: %w", err)
+		}
 	}
-	if l.checkWait == 0 {
-		l.checkWait = 2 * time.Minute
+	rawGitURL := DefaultGitURL
+	if opts.GitURL != "" {
+		rawGitURL = strings.TrimRight(opts.GitURL, "/")
 	}
-	if l.anonymous == 0 {
-		l.anonymous = 16
+	gitBase, err := url.Parse(rawGitURL)
+	if err != nil {
+		return nil, fmt.Errorf("sshgate: parse git URL: %w", err)
 	}
-	return l
+	addrs := slices.Clone(opts.Addrs)
+	if addrs == nil {
+		addrs = slices.Clone(GitHubAddrs)
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("sshgate: at least one SSH address is required")
+	}
+	log := opts.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	permitted := opts.Permitted
+	if permitted == nil {
+		permitted = func(peer.Peer) bool { return false }
+	}
+	ledger := opts.Ledger
+	if ledger == nil {
+		ledger = OpenLedger("")
+	}
+	lim := opts.Limits.withDefaults()
+	return &Server{
+		cfg:         opts.Config.Snapshot(),
+		sshSigner:   sshSigner,
+		ledger:      ledger,
+		ownPR:       opts.OwnPR,
+		spool:       opts.Spool,
+		log:         log,
+		permitted:   permitted,
+		addrs:       addrs,
+		pinnedKeys:  pinned,
+		hostKeyAlgs: algs,
+		currentName: opts.CurrentName,
+		gitBase:     gitBase,
+		limits:      lim,
+		slots:       make(chan struct{}, lim.Conns),
+		checks:      make(chan struct{}, lim.Checks),
+		anonymous:   make(chan struct{}, lim.Anonymous),
+	}, nil
 }
 
 func (s *Server) Serve(ln net.Listener) error {
-	lim := s.limits.withDefaults()
-	slots := make(chan struct{}, lim.conns)
-	s.checks = make(chan struct{}, lim.checks)
-	s.anonymous = make(chan struct{}, lim.anonymous)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -134,18 +222,18 @@ func (s *Server) Serve(ln net.Listener) error {
 			return err
 		}
 		select {
-		case slots <- struct{}{}:
+		case s.slots <- struct{}{}:
 			go func() {
-				defer func() { <-slots }()
-				s.handle(c, lim)
+				defer func() { <-s.slots }()
+				s.handle(c)
 			}()
 		default:
 			go func() {
 				defer c.Close()
 				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-				s.Log.Warn("refused", "via", "ssh", "reason", "too many git connections")
-				_ = WriteFrame(c, FrameStderr, []byte("hallpass: the broker is handling too many git connections; try again\n"))
-				_ = WriteFrame(c, FrameExit, []byte{1})
+				s.log.Warn("refused", "via", "ssh", "reason", "too many git connections")
+				_ = wire.WriteFrame(c, wire.FrameStderr, []byte("hallpass: the broker is handling too many git connections; try again\n"))
+				_ = wire.WriteFrame(c, wire.FrameExit, []byte{1})
 			}()
 		}
 	}
@@ -154,19 +242,53 @@ func (s *Server) Serve(ln net.Listener) error {
 // idleConn pushes its deadline forward by timeout on every read and write,
 // so a long clone keeps going while a connection where nothing moves is
 // cut. SetDeadline moves the deadline of a read or write already waiting,
-// so traffic either way keeps both alive.
+// so traffic either way keeps both alive. A zero timeout leaves the
+// connection's existing deadline untouched (used during an SSH handshake).
 type idleConn struct {
 	net.Conn
+	mu      sync.Mutex
 	timeout time.Duration
 }
 
+func newIdleConn(c net.Conn, timeout time.Duration) *idleConn {
+	return &idleConn{Conn: c, timeout: timeout}
+}
+
+func (c *idleConn) setTimeout(d time.Duration) {
+	c.mu.Lock()
+	c.timeout = d
+	c.mu.Unlock()
+}
+
+// setIdle updates the idle timeout and immediately applies (or clears when
+// d <= 0) the underlying connection deadline, serialized with Read/Write
+// deadline refreshes.
+func (c *idleConn) setIdle(d time.Duration) {
+	c.mu.Lock()
+	c.timeout = d
+	var dl time.Time
+	if d > 0 {
+		dl = time.Now().Add(d)
+	}
+	_ = c.Conn.SetDeadline(dl)
+	c.mu.Unlock()
+}
+
+func (c *idleConn) touch() {
+	c.mu.Lock()
+	if c.timeout > 0 {
+		_ = c.Conn.SetDeadline(time.Now().Add(c.timeout))
+	}
+	c.mu.Unlock()
+}
+
 func (c *idleConn) Read(p []byte) (int, error) {
-	_ = c.Conn.SetDeadline(time.Now().Add(c.timeout))
+	c.touch()
 	return c.Conn.Read(p)
 }
 
 func (c *idleConn) Write(p []byte) (int, error) {
-	_ = c.Conn.SetDeadline(time.Now().Add(c.timeout))
+	c.touch()
 	return c.Conn.Write(p)
 }
 
@@ -183,7 +305,7 @@ func (o *out) frame(kind byte, data []byte) error {
 	defer o.mu.Unlock()
 	for {
 		c := min(len(data), 64<<10)
-		if err := WriteFrame(o.w, kind, data[:c]); err != nil {
+		if err := wire.WriteFrame(o.w, kind, data[:c]); err != nil {
 			return err
 		}
 		if data = data[c:]; len(data) == 0 {
@@ -205,38 +327,39 @@ func (f frameFunc) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *Server) handle(conn net.Conn, lim limits) {
+func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
+	lim := s.limits
 	// peer.Of needs the Unix socket itself, so wrap only after it.
 	p := peer.Of(conn)
-	// The header comes first and is small, so it gets headerWait; the
-	// transfer after it gets idle.
-	ic := &idleConn{Conn: conn, timeout: lim.headerWait}
+	// The header comes first and is small, so it gets HeaderWait; the
+	// transfer after it gets Idle.
+	ic := newIdleConn(conn, lim.HeaderWait)
 	conn = ic
-	log := s.Log.With("via", "ssh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
+	log := s.log.With("via", "ssh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
 	o := &out{w: conn}
 	fail := func(msg string, attrs ...any) {
 		log.Warn("refused", append([]any{"reason", msg}, attrs...)...)
-		_ = o.frame(FrameStderr, []byte("hallpass: "+msg+"\n"))
-		_ = o.frame(FrameExit, []byte{1})
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		_ = o.frame(wire.FrameExit, []byte{1})
 	}
-	if !s.Permitted(p) {
+	if !s.permitted(p) {
 		fail("this uid may not use hallpass")
 		return
 	}
 	in := bufio.NewReader(conn)
 	line, err := in.ReadSlice('\n')
-	ic.timeout = lim.idle
+	ic.setTimeout(lim.Idle)
 	if err != nil {
 		fail("malformed request")
 		return
 	}
-	var h Header
+	var h wire.SSHHeader
 	if err := json.Unmarshal(line, &h); err != nil {
 		fail("malformed request")
 		return
 	}
-	repo, err := github.ParseRepo(h.Repo)
+	repo, err := gitref.ParseRepo(h.Repo)
 	if err != nil || (h.Service != "git-upload-pack" && h.Service != "git-receive-pack") {
 		fail("hallpass only runs git fetch and push over SSH")
 		return
@@ -244,8 +367,8 @@ func (s *Server) handle(conn net.Conn, lim limits) {
 	log = log.With("repo", repo.String(), "op", strings.TrimPrefix(h.Service, "git-"))
 	write := h.Service == "git-receive-pack"
 	// check returns the allowlist's rule for repo, or why it refuses repo.
-	check := func(repo github.Repo) (config.Rule, string) {
-		rule, ok := s.Config.Allowed(repo)
+	check := func(repo gitref.Repo) (config.Rule, string) {
+		rule, ok := s.cfg.Allowed(repo)
 		switch {
 		case !ok:
 			return rule, repo.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + repo.String()
@@ -255,21 +378,21 @@ func (s *Server) handle(conn net.Conn, lim limits) {
 		return rule, ""
 	}
 	rule, why := check(repo)
-	if _, listed := s.Config.Allowed(repo); !listed && !write && s.Config.Anonymous(&repo) {
-		s.serveAnonymous(repo, h.GitProtocol, why, in, o, log, fail, lim.idle)
+	if _, listed := s.cfg.Allowed(repo); !listed && !write && s.cfg.Anonymous(&repo) {
+		s.serveAnonymous(repo, h.GitProtocol, why, in, o, log, fail, lim.Idle)
 		return
 	}
 	switch {
 	case why != "":
 		fail(why)
 		return
-	case s.Signer == nil:
+	case s.sshSigner == nil:
 		fail("this machine has no SSH key. Create one: sudo /opt/hallpass/bin/hallpass ssh-key create")
 		return
 	}
-	if s.CurrentName != nil {
+	if s.currentName != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cur, err := s.CurrentName(ctx, repo)
+		cur, err := s.currentName(ctx, repo)
 		cancel()
 		if err != nil {
 			fail("couldn't check " + repo.String() + "'s current name with GitHub: " + err.Error())
@@ -289,7 +412,7 @@ func (s *Server) handle(conn net.Conn, lim limits) {
 		}
 	}
 
-	client, _, err := s.dial()
+	client, upConn, _, err := s.dial(lim.Idle)
 	if err != nil {
 		fail("couldn't reach GitHub over SSH: "+err.Error(), "err", err)
 		return
@@ -301,28 +424,33 @@ func (s *Server) handle(conn net.Conn, lim limits) {
 		return
 	}
 	defer sess.Close()
-	if h.GitProtocol == "version=2" {
+	if wantsV2(h.GitProtocol) {
 		_ = sess.Setenv("GIT_PROTOCOL", "version=2")
 	}
 	stdin, _ := sess.StdinPipe()
 	stdout, _ := sess.StdoutPipe()
-	sess.Stderr = o.writer(FrameStderr)
+	sess.Stderr = o.writer(wire.FrameStderr)
 	if err := sess.Start(fmt.Sprintf("%s '%s/%s.git'", h.Service, repo.Owner, repo.Name)); err != nil {
 		fail("GitHub refused the command: " + err.Error())
 		return
 	}
 
 	if write {
-		if !s.relayPush(client, repo, rule, in, stdin, stdout, o, log, p.Procs, lim.checkWait) {
-			_ = o.frame(FrameExit, []byte{0})
+		switch s.relayPush(client, upConn, lim.Idle, repo, rule, in, stdin, stdout, o, log, p.Procs, lim.CheckWait) {
+		case pushRefused:
+			_ = o.frame(wire.FrameExit, []byte{0})
 			return
+		case pushFailed:
+			_ = o.frame(wire.FrameExit, []byte{1})
+			return
+		case pushForwarded:
 		}
 	} else {
 		go func() {
 			_, _ = io.Copy(stdin, in)
 			stdin.Close()
 		}()
-		_, _ = io.Copy(o.writer(FrameStdout), stdout)
+		_, _ = io.Copy(o.writer(wire.FrameStdout), stdout)
 	}
 	code := byte(0)
 	if err := sess.Wait(); err != nil {
@@ -332,13 +460,13 @@ func (s *Server) handle(conn net.Conn, lim limits) {
 			code = 1
 		}
 	}
-	_ = o.frame(FrameExit, []byte{code})
+	_ = o.frame(wire.FrameExit, []byte{code})
 	log.Info("allowed", "exit", code)
 }
 
 // serveAnonymous serves a fetch of a repo the allowlist doesn't cover,
 // without a credential. why is the allowlist's refusal.
-func (s *Server) serveAnonymous(repo github.Repo, gitProtocol, why string, in *bufio.Reader, o *out, log *slog.Logger, fail func(string, ...any), idle time.Duration) {
+func (s *Server) serveAnonymous(repo gitref.Repo, gitProtocol, why string, in *bufio.Reader, o *out, log *slog.Logger, fail func(string, ...any), idle time.Duration) {
 	if !wantsV2(gitProtocol) {
 		fail("hallpass fetches repos outside the allowlist without a credential only over git protocol v2, and this git asked for an older one. Run it with git -c protocol.version=2. " + why)
 		return
@@ -350,62 +478,77 @@ func (s *Server) serveAnonymous(repo github.Repo, gitProtocol, why string, in *b
 		fail("the broker is handling too many fetches without a credential; try again")
 		return
 	}
-	now, err := s.fetchAnonymous(repo, why, in, o.writer(FrameStdout), idle)
+	now, err := s.fetchAnonymous(repo, why, in, o.writer(wire.FrameStdout), idle)
 	log = log.With("anonymous", true)
 	if now != repo {
 		log = log.With("now", now.String())
 	}
 	if err != nil {
 		log.Warn("refused", "reason", err.Error())
-		_ = o.frame(FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
-		_ = o.frame(FrameExit, []byte{1})
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
+		_ = o.frame(wire.FrameExit, []byte{1})
 		return
 	}
-	_ = o.frame(FrameExit, []byte{0})
+	_ = o.frame(wire.FrameExit, []byte{0})
 	log.Info("allowed", "exit", 0)
 }
 
+type pushOutcome uint8
+
+const (
+	pushForwarded pushOutcome = iota
+	pushRefused
+	pushFailed
+)
+
+type defaultRef struct {
+	name string
+	head gitref.OID
+}
+
 // relayPush runs a receive-pack exchange, checking the push before any of it
-// reaches GitHub. It returns false when it refused the push and answered git
-// itself.
-func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rule, in *bufio.Reader, stdin io.WriteCloser, stdout io.Reader, o *out, log *slog.Logger, procs string, checkWait time.Duration) bool {
+// reaches GitHub. It returns pushRefused when it sent a report-status refusal
+// itself (git exits 0 from receive-pack and reports ng lines), pushFailed on a
+// transport or malformed-protocol error (non-zero exit), and pushForwarded when
+// the push went to GitHub.
+func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Duration, repo gitref.Repo, rule config.Rule, in *bufio.Reader, stdin io.WriteCloser, stdout io.Reader, o *out, log *slog.Logger, procs string, checkWait time.Duration) pushOutcome {
 	// failed answers git when the push can't go on for a reason that isn't
 	// a refusal: GitHub or the network failed it.
-	failed := func(msg string) bool {
+	failed := func(msg string) pushOutcome {
 		log.Warn("failed", "reason", msg)
-		_ = o.frame(FrameStderr, []byte("hallpass: "+msg+"\n"))
-		return false
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		return pushFailed
 	}
 	up := bufio.NewReader(stdout)
 	adv, err := readAdvertisement(up)
 	if err != nil {
 		return failed("couldn't read GitHub's ref list: " + err.Error())
 	}
-	_ = o.frame(FrameStdout, noThin(adv))
+	_ = o.frame(wire.FrameStdout, noThin(adv))
 
 	// Ask for the default branch while git sends its commands, so the round
 	// trip to GitHub overlaps with git's.
 	type branch struct {
-		name string
-		err  error
+		ref defaultRef
+		err error
 	}
 	defCh := make(chan branch, 1)
 	go func() {
-		name, err := s.defaultBranch(client, repo)
-		defCh <- branch{name, err}
+		ref, err := s.defaultBranch(client, repo)
+		defCh <- branch{ref, err}
 	}()
 
-	push, err := policy.ReadPush(in)
+	push, err := gitpolicy.ReadPush(in)
 	if err != nil {
 		log.Warn("refused", "reason", err.Error())
-		_ = o.frame(FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
-		return false
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
+		return pushFailed
 	}
 	if push.Probe || len(push.Updates) == 0 {
 		_, _ = stdin.Write([]byte("0000"))
 		stdin.Close()
-		_, _ = io.Copy(o.writer(FrameStdout), up)
-		return true
+		_, _ = io.Copy(o.writer(wire.FrameStdout), up)
+		return pushForwarded
 	}
 	def := <-defCh
 	if def.err != nil {
@@ -414,44 +557,47 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	shared := make(map[string]bool)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	share := func(u policy.RefUpdate) bool {
-		if rule.Ops.Has(op.PushAny) || (rule.Ops.Has(op.PushMine) && s.OwnPR != nil && s.OwnPR(ctx, repo, u.Branch(), u.Old)) {
+	share := func(u gitpolicy.RefUpdate) bool {
+		if rule.Ops.Has(op.PushAny) || (rule.Ops.Has(op.PushMine) && s.ownPR != nil && s.ownPR(ctx, repo, u.Branch(), u.Old.String())) {
 			shared[u.Ref] = true
 			return true
 		}
 		return false
 	}
 	check := func(def string) map[string]string {
-		return policy.CheckPush(push, policy.Branches{
+		return gitpolicy.CheckPush(push, gitpolicy.Branches{
 			Share:     share,
 			Default:   def,
 			Ops:       rule.Ops,
-			Protected: s.Config.ProtectedBranches,
-			Tip:       func(b string) string { return s.Ledger.Tip(repo, b) },
+			Protected: s.cfg.ProtectedBranches(),
+			Tip:       func(b string) gitref.OID { return s.ledger.Tip(repo, b) },
 			Repo:      repo,
 		})
 	}
-	refused := check(def.name)
+	refused := check(def.ref.name)
 	for ref, why := range stale(push, adv) {
 		if _, ok := refused[ref]; !ok {
 			refused[ref] = why
 		}
 	}
-	if !push.Reports() {
-		// GitHub's report is the broker's only record of what a push
-		// changed. git always asks for it.
-		refused = all(push, "hallpass logs what GitHub does with each ref, and this client didn't ask GitHub to report it. git does, with report-status")
-	}
-	refuse := func(refused map[string]string) bool {
-		log.Warn("refused", "reason", "push", "refs", refused)
+	refuse := func(refused map[string]string) pushOutcome {
+		log.Warn("refused", append([]any{"reason", "push"}, refusalAttrs(refused)...)...)
 		// git reads the answer after it sends the pack, so take the pack
 		// first. Nothing of it goes to GitHub. A push of only deletes has
 		// no pack, and git waits for the answer with stdin still open.
 		if push.HasPack() {
 			_, _ = io.Copy(io.Discard, io.LimitReader(in, 1<<30))
 		}
-		_ = o.frame(FrameStdout, policy.RefusePush(push, refused))
-		return false
+		_ = o.frame(wire.FrameStdout, gitpolicy.RefusePush(push, refused))
+		return pushRefused
+	}
+	if !push.Reports() {
+		// GitHub's report is the broker's only record of what a push
+		// changed. git always asks for it.
+		msg := "hallpass logs what GitHub does with each ref, and this client didn't ask GitHub to report it. git does, with report-status"
+		refuse(all(push, msg))
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		return pushFailed
 	}
 	if len(refused) > 0 {
 		return refuse(refused)
@@ -462,33 +608,25 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	// disk meanwhile.
 	var pack *spooled
 	if push.HasPack() {
+		// Suspend the upstream SSH idle timer while intentionally withholding
+		// data from GitHub during client spooling and local pack inspection;
+		// the client's own idleConn still cuts silent uploaders.
+		upConn.setIdle(0)
 		var err error
-		if pack, err = s.Spool.take(in); err != nil {
+		if pack, err = s.spool.take(in); err != nil {
+			upConn.setIdle(idle)
 			return refuse(all(push, err.Error()))
 		}
 		defer pack.release()
-		refused, err := s.checkPack(pack, push, adv, def.name, rule, shared, client, repo, checkWait)
+		refused, newDef, err := s.checkAndConfirmPack(pack, push, adv, def.ref, rule, shared, check, &share, client, upConn, idle, repo, checkWait)
+		upConn.setIdle(idle)
 		if err != nil {
 			return refuse(all(push, err.Error()))
 		}
 		if len(refused) > 0 {
 			return refuse(refused)
 		}
-		// The client decides how long its pack takes, and the default
-		// branch can change meanwhile, say to a branch this push updates.
-		// So ask again, and check against the default as it is now.
-		name, err := s.defaultBranch(client, repo)
-		if err != nil {
-			return refuse(all(push, "hallpass couldn't check the default branch: "+err.Error()))
-		}
-		if name != def.name {
-			def.name = name
-			// Only previously inspected exceptions may survive a change of default.
-			share = func(u policy.RefUpdate) bool { return shared[u.Ref] }
-			if refused := check(name); len(refused) > 0 {
-				return refuse(refused)
-			}
-		}
+		def.ref = newDef
 		if err := pack.rewind(); err != nil {
 			return refuse(all(push, "hallpass couldn't read this push back from disk: "+err.Error()))
 		}
@@ -499,7 +637,7 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 		recheck, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		for _, u := range push.Updates {
-			if shared[u.Ref] && !s.OwnPR(recheck, repo, u.Branch(), u.Old) {
+			if shared[u.Ref] && !s.ownPR(recheck, repo, u.Branch(), u.Old.String()) {
 				return refuse(all(push, "could not reconfirm your open PR at the shared branch tip"))
 			}
 		}
@@ -521,12 +659,12 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	// The client may hang up before GitHub answers, and the push lands all
 	// the same. So the answer is read to its end whether or not the client
 	// is still there to take it.
-	var report bytes.Buffer
-	_, _ = io.Copy(io.MultiWriter(&capped{&report, 1 << 20}, &lenient{w: o.writer(FrameStdout)}), up)
-	rep := policy.ReportStatus(report.Bytes(), push.SideBand())
+	report := &reportCapture{sideBand: push.SideBand(), max: 1 << 20}
+	_, _ = io.Copy(io.MultiWriter(report, &lenient{w: o.writer(wire.FrameStdout)}), up)
+	rep := gitpolicy.ReportStatus(report.Bytes(), push.SideBand())
 	if !rep.Answered {
 		log.Warn("failed", "reason", "GitHub's answer to this push didn't arrive, so hallpass can't say which refs it applied")
-		return true
+		return pushForwarded
 	}
 	accepted := rep.Accepted
 	// Record where each accepted branch now points, so agents can go on
@@ -534,57 +672,104 @@ func (s *Server) relayPush(client *ssh.Client, repo github.Repo, rule config.Rul
 	// push.default governs it, not the ledger.
 	for _, ref := range accepted {
 		for _, u := range push.Updates {
-			if shared[ref] || u.Ref != ref || u.Branch() == "" || strings.EqualFold(u.Branch(), def.name) {
+			if shared[ref] || u.Ref != ref || u.Branch() == "" || strings.EqualFold(u.Branch(), def.ref.name) {
 				continue
 			}
 			tip := u.New
 			if u.Delete() {
-				tip = ""
+				tip = gitref.ZeroOID
 			}
-			if err := s.Ledger.Record(repo, u.Branch(), tip, procs); err != nil {
+			if err := s.ledger.Record(repo, u.Branch(), tip, procs); err != nil {
 				log.Error("ledger write failed; after a restart agents can't update this branch", "branch", u.Branch(), "err", err)
 			}
 		}
 	}
 	logReport(log, rep)
-	return true
+	return pushForwarded
 }
 
-// checkPack reads a spooled pack and checks it for changes to workflows and
-// protected paths. It waits for a check slot first, since a check can hold
-// about 2 GB of commits and trees, half from the pack and half fetched from
-// GitHub. The error is the refusal for every ref.
-func (s *Server) checkPack(pack io.Reader, push policy.Push, adv []byte, def string, rule config.Rule, shared map[string]bool, client *ssh.Client, repo github.Repo, wait time.Duration) (map[string]string, error) {
+// checkAndConfirmPack reads a spooled pack, verifies fast-forward ancestry and
+// workflows/protected paths, then re-checks the default branch while holding
+// the parsed pack so that if the default branch or its head moved while the
+// pack streamed, both CheckPush and WorkflowChanges are re-verified against
+// the current default baseline.
+func (s *Server) checkAndConfirmPack(
+	pack io.Reader,
+	push gitpolicy.Push,
+	adv []byte,
+	def defaultRef,
+	rule config.Rule,
+	shared map[string]bool,
+	check func(string) map[string]string,
+	share *func(gitpolicy.RefUpdate) bool,
+	client *ssh.Client,
+	upConn *idleConn,
+	idle time.Duration,
+	repo gitref.Repo,
+	wait time.Duration,
+) (map[string]string, defaultRef, error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case s.checks <- struct{}{}:
 	case <-t.C:
-		return nil, errors.New("the broker is checking too many pushes; try again")
+		return nil, def, errors.New("the broker is checking too many pushes; try again")
 	}
 	defer func() { <-s.checks }()
-	p, err := policy.ReadPack(pack)
+	p, err := gitpolicy.ReadPack(pack)
 	if err != nil {
-		return nil, err
+		return nil, def, err
 	}
 	if !rule.Ops.Has(op.PushRewrite) {
 		for _, u := range push.Updates {
-			if shared[u.Ref] && !u.Delete() && !fastForward(p.Objects, u) {
-				return nil, errors.New("cannot prove a fast-forward from the shared branch tip in this pack; rewriting shared branches requires push.rewrite")
+			if shared[u.Ref] && !u.Delete() && !gitpolicy.FastForward(p.Objects, u) {
+				return nil, def, errors.New("cannot prove a fast-forward from the shared branch tip in this pack; rewriting shared branches requires push.rewrite")
 			}
 		}
 	}
-	head := refOID(adv, "refs/heads/"+def)
-	refused, err := policy.WorkflowChanges(p, push.Updates, head, rule.Paths, func(commits []string) (map[string]policy.Object, error) {
+	// Restore the upstream idle deadline before issuing SSH requests to GitHub.
+	upConn.setIdle(idle)
+	fetch := func(commits []gitref.OID) (map[gitref.OID]gitpolicy.Object, error) {
 		return fetchTrees(client, repo, commits)
-	})
-	if err != nil {
-		return nil, errors.New("hallpass couldn't check this push for workflow changes: " + err.Error())
 	}
-	return refused, nil
+	checkedHead := refOID(adv, "refs/heads/"+def.name)
+	if checkedHead.IsZero() {
+		checkedHead = def.head
+	}
+	refused, err := gitpolicy.WorkflowChanges(p, push.Updates, checkedHead, rule.Paths, fetch)
+	if err != nil {
+		return nil, def, errors.New("hallpass couldn't check this push for workflow changes: " + err.Error())
+	}
+	if len(refused) > 0 {
+		return refused, def, nil
+	}
+	// The client decides how long its pack takes, and the default branch
+	// (or its head) can change meanwhile. Ask again and re-verify both
+	// branch rules and workflow baselines against the fresh default.
+	cur, err := s.defaultBranch(client, repo)
+	if err != nil {
+		return nil, def, errors.New("hallpass couldn't check the default branch: " + err.Error())
+	}
+	if cur.name != def.name {
+		// Only previously inspected exceptions may survive a change of default.
+		*share = func(u gitpolicy.RefUpdate) bool { return shared[u.Ref] }
+		if refused := check(cur.name); len(refused) > 0 {
+			return refused, cur, nil
+		}
+	}
+	if cur.name != def.name || cur.head != checkedHead {
+		refused, err := gitpolicy.WorkflowChanges(p, push.Updates, cur.head, rule.Paths, fetch)
+		if err != nil {
+			return nil, cur, errors.New("hallpass couldn't check this push for workflow changes: " + err.Error())
+		}
+		if len(refused) > 0 {
+			return refused, cur, nil
+		}
+	}
+	return nil, cur, nil
 }
 
-func all(p policy.Push, reason string) map[string]string {
+func all(p gitpolicy.Push, reason string) map[string]string {
 	m := map[string]string{}
 	for _, u := range p.Updates {
 		m[u.Ref] = reason
@@ -601,38 +786,44 @@ func all(p policy.Push, reason string) map[string]string {
 // compare a delete's old commit once that commit is gone from the repo, so
 // a delete could remove a branch the user has since made their own. The
 // broker compares it here and doesn't count on GitHub to.
-func stale(p policy.Push, adv []byte) map[string]string {
+func stale(p gitpolicy.Push, adv []byte) map[string]string {
 	refused := map[string]string{}
 	for _, u := range p.Updates {
 		at := refOID(adv, u.Ref)
 		switch {
-		case u.Create() && at != "":
+		case u.Create() && !at.IsZero():
 			refused[u.Ref] = "GitHub already has this branch; fetch and push again"
-		case !u.Create() && at == "":
+		case !u.Create() && at.IsZero():
 			refused[u.Ref] = "GitHub doesn't have this branch; fetch and push again"
 		case !u.Create() && at != u.Old:
-			refused[u.Ref] = "this push starts from " + u.Old[:7] + ", and GitHub has the branch at " + at[:7] + "; fetch and push again"
+			refused[u.Ref] = "this push starts from " + u.Old.Short() + ", and GitHub has the branch at " + at.Short() + "; fetch and push again"
 		}
 	}
 	return refused
 }
 
-// refOID finds ref's commit in a ref list, or "" when the list doesn't have
-// it, as for an empty repo.
-func refOID(adv []byte, ref string) string {
+// refOID finds ref's commit in a ref list, or gitref.ZeroOID when the list
+// doesn't have it, as for an empty repo.
+func refOID(adv []byte, ref string) gitref.OID {
 	r := bufio.NewReader(bytes.NewReader(adv))
 	for {
 		line, kind, err := pkt(r)
 		if err != nil || kind == flush {
-			return ""
+			return gitref.ZeroOID
 		}
 		line, _, _ = bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
-		oid, name, ok := bytes.Cut(line, []byte(" "))
-		if ok && string(name) == ref && len(oid) == 40 {
-			return string(oid)
+		oidBytes, name, ok := bytes.Cut(line, []byte(" "))
+		if ok && string(name) == ref {
+			if parsed, err := gitref.ParseOIDBytes(oidBytes); err == nil {
+				return parsed
+			}
 		}
 	}
 }
+
+// maxAdvertisement bounds the total ref list read from receive-pack or
+// upload-pack so a hostile or broken upstream cannot exhaust memory.
+const maxAdvertisement = 16 << 20
 
 // readAdvertisement reads receive-pack's ref list, up to its flush packet.
 func readAdvertisement(r *bufio.Reader) ([]byte, error) {
@@ -642,43 +833,59 @@ func readAdvertisement(r *bufio.Reader) ([]byte, error) {
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			return nil, err
 		}
-		buf.Write(hdr[:])
-		var n int
-		if _, err := fmt.Sscanf(string(hdr[:]), "%04x", &n); err != nil {
-			return nil, errors.New("malformed pkt-line")
+		n, err := parsePktLen(hdr)
+		if err != nil {
+			return nil, err
 		}
 		if n == 0 {
+			if buf.Len()+4 > maxAdvertisement {
+				return nil, errors.New("ref list is too large")
+			}
+			buf.Write(hdr[:])
 			return buf.Bytes(), nil
 		}
 		if n < 4 || n > 65520 {
 			return nil, errors.New("malformed pkt-line")
 		}
+		if buf.Len()+n > maxAdvertisement {
+			return nil, errors.New("ref list is too large")
+		}
+		buf.Write(hdr[:])
 		if _, err := io.CopyN(&buf, r, int64(n-4)); err != nil {
 			return nil, err
 		}
 	}
 }
 
-// defaultBranch reads HEAD's target from upload-pack's ref list, on a second
-// session over the same connection. It's "" only for an empty repo.
-func (s *Server) defaultBranch(client *ssh.Client, repo github.Repo) (string, error) {
+// defaultBranch reads HEAD's target and its commit OID from upload-pack's ref
+// list, on a second session over the same connection. name is "" only for an
+// empty repo.
+func (s *Server) defaultBranch(client *ssh.Client, repo gitref.Repo) (defaultRef, error) {
 	sess, err := client.NewSession()
 	if err != nil {
-		return "", err
+		return defaultRef{}, err
 	}
 	defer sess.Close()
 	stdin, _ := sess.StdinPipe()
 	stdout, _ := sess.StdoutPipe()
 	if err := sess.Start(fmt.Sprintf("git-upload-pack '%s/%s.git'", repo.Owner, repo.Name)); err != nil {
-		return "", err
+		return defaultRef{}, err
 	}
 	adv, err := readAdvertisement(bufio.NewReader(stdout))
 	_, _ = stdin.Write([]byte("0000"))
 	stdin.Close()
 	if err != nil {
-		return "", err
+		return defaultRef{}, err
 	}
-	return headBranch(adv)
+	name, err := headBranch(adv)
+	if err != nil {
+		return defaultRef{}, err
+	}
+	var head gitref.OID
+	if name != "" {
+		head = refOID(adv, "refs/heads/"+name)
+	}
+	return defaultRef{name: name, head: head}, nil
 }
 
 // headBranch reads the default branch from an upload-pack ref list. A list
@@ -707,7 +914,7 @@ func headBranch(adv []byte) (string, error) {
 // GitHub answers a session with no command by greeting the account the key
 // belongs to, and then closing it.
 func (s *Server) Check() (login, addr string, err error) {
-	client, addr, err := s.dial()
+	client, _, addr, err := s.dial(s.limits.FullDial)
 	if err != nil {
 		return "", "", err
 	}
@@ -749,31 +956,16 @@ func (s *Server) Check() (login, addr string, err error) {
 // connection fails, goes silent, or doesn't speak SSH. Once an address has
 // presented a host key, its answer stands: a key that doesn't match, or
 // GitHub refusing the broker's key, is the error the caller gets.
-func (s *Server) dial() (*ssh.Client, string, error) {
-	signer, err := ssh.NewSignerFromSigner(s.Signer)
-	if err != nil {
-		return nil, "", err
-	}
-	keys := s.HostKeys
-	if keys == nil {
-		keys = GitHubHostKeys
-	}
-	var pinned []ssh.PublicKey
-	var algs []string
-	for _, k := range keys {
-		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k))
-		if err != nil {
-			return nil, "", err
-		}
-		pinned = append(pinned, pk)
-		algs = append(algs, pk.Type())
+func (s *Server) dial(idle time.Duration) (*ssh.Client, *idleConn, string, error) {
+	if s.sshSigner == nil {
+		return nil, nil, "", errors.New("this machine has no SSH key")
 	}
 	cfg := &ssh.ClientConfig{
 		User:              "git",
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyAlgorithms: algs,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(s.sshSigner)},
+		HostKeyAlgorithms: s.hostKeyAlgs,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			for _, pk := range pinned {
+			for _, pk := range s.pinnedKeys {
 				if bytes.Equal(pk.Marshal(), key.Marshal()) {
 					return nil
 				}
@@ -784,33 +976,34 @@ func (s *Server) dial() (*ssh.Client, string, error) {
 	addrs := s.order()
 	var failed []string
 	for i, addr := range addrs {
-		timeout := fullDial
+		timeout := s.limits.FullDial
 		if i < len(addrs)-1 {
-			timeout = quickDial
+			timeout = s.limits.QuickDial
 		}
-		client, answered, err := handshake(addr, timeout, cfg)
+		client, upConn, answered, err := handshake(addr, timeout, idle, cfg)
 		if err != nil {
 			if answered {
-				return nil, "", err
+				return nil, nil, "", err
 			}
 			failed = append(failed, err.Error())
 			continue
 		}
 		s.reached(addr)
-		return client, addr, nil
+		return client, upConn, addr, nil
 	}
-	return nil, "", errors.New(strings.Join(failed, "; "))
+	return nil, nil, "", errors.New(strings.Join(failed, "; "))
 }
 
-// handshake connects to addr and runs the SSH handshake, both within budget,
-// then lifts the deadline so a long fetch isn't cut off. answered says the
-// address presented a host key before err, so err is its verdict on the host
-// key or the broker's key, not a network fault another address might avoid.
-func handshake(addr string, budget time.Duration, cfg *ssh.ClientConfig) (client *ssh.Client, answered bool, err error) {
+// handshake connects to addr and runs the SSH handshake within budget, then
+// switches the connection to an idle timeout so long transfers keep going while
+// silent peers are cut. answered says the address presented a host key before
+// err, so err is its verdict on the host key or the broker's key, not a network
+// fault another address might avoid.
+func handshake(addr string, budget, idle time.Duration, cfg *ssh.ClientConfig) (client *ssh.Client, upConn *idleConn, answered bool, err error) {
 	deadline := time.Now().Add(budget)
 	conn, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", addr)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	var presented atomic.Bool
 	attempt := *cfg
@@ -820,29 +1013,24 @@ func handshake(addr string, budget time.Duration, cfg *ssh.ClientConfig) (client
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
 		conn.Close()
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, &attempt)
+	ic := newIdleConn(conn, 0)
+	c, chans, reqs, err := ssh.NewClientConn(ic, addr, &attempt)
 	if err != nil {
 		conn.Close()
 		if !presented.Load() {
 			err = fmt.Errorf("%s: %w", addr, err)
 		}
-		return nil, presented.Load(), err
+		return nil, nil, presented.Load(), err
 	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		c.Close()
-		return nil, true, err
-	}
-	return ssh.NewClient(c, chans, reqs), true, nil
+	ic.setIdle(idle)
+	return ssh.NewClient(c, chans, reqs), ic, true, nil
 }
 
 // order lists the addresses to try, the one that worked last first.
 func (s *Server) order() []string {
-	addrs := s.Addrs
-	if addrs == nil {
-		addrs = GitHubAddrs
-	}
+	addrs := s.addrs
 	s.mu.Lock()
 	last := s.last
 	s.mu.Unlock()
@@ -859,8 +1047,8 @@ func (s *Server) reached(addr string) {
 	changed := s.last != addr
 	s.last = addr
 	s.mu.Unlock()
-	if changed && s.Log != nil {
-		s.Log.Info("reaching GitHub over SSH", "addr", addr)
+	if changed {
+		s.log.Info("reaching GitHub over SSH", "addr", addr)
 	}
 }
 
@@ -876,18 +1064,6 @@ func (l *lenient) Write(p []byte) (int, error) {
 		if _, err := l.w.Write(p); err != nil {
 			l.failed = true
 		}
-	}
-	return len(p), nil
-}
-
-type capped struct {
-	buf *bytes.Buffer
-	max int
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	if room := c.max - c.buf.Len(); room > 0 {
-		c.buf.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
 }

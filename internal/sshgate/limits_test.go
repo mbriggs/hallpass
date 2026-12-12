@@ -1,7 +1,6 @@
 package sshgate
 
 import (
-	"bytes"
 	"log/slog"
 	"net"
 	"os"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/peer"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // socketPath is a path for a test's Unix socket. macOS caps socket paths at
@@ -37,12 +37,12 @@ func serveLimited(t *testing.T, conns int, wait time.Duration) func() net.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	s := &Server{
+	s := mustServer(t, Options{
 		Config:    &config.Config{},
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(peer.Peer) bool { return true },
-		limits:    limits{conns: conns, headerWait: wait},
-	}
+		Limits:    Limits{Conns: conns, HeaderWait: wait},
+	})
 	go s.Serve(ln)
 	return func() net.Conn {
 		c, err := net.Dial("unix", sock)
@@ -60,14 +60,14 @@ func stderr(t *testing.T, c net.Conn) string {
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var b strings.Builder
 	for {
-		kind, data, err := ReadFrame(c)
+		kind, data, err := wire.ReadFrame(c)
 		if err != nil {
 			t.Fatalf("reading frames: %v (stderr so far %q)", err, b.String())
 		}
 		switch kind {
-		case FrameStderr:
+		case wire.FrameStderr:
 			b.Write(data)
-		case FrameExit:
+		case wire.FrameExit:
 			return b.String()
 		}
 	}
@@ -97,15 +97,14 @@ func TestGateCutsSilentClient(t *testing.T) {
 
 // The copy of GitHub's push answer that the broker keeps stops at its cap,
 // and the writes past it still count as written.
-func TestCappedStopsAtMax(t *testing.T) {
-	var buf bytes.Buffer
-	c := &capped{&buf, 4}
+func TestReportCaptureStopsAtMax(t *testing.T) {
+	c := &reportCapture{max: 4}
 	for _, s := range []string{"abc", "def", "ghi"} {
 		if n, err := c.Write([]byte(s)); n != len(s) || err != nil {
 			t.Fatalf("Write(%q) = %d, %v", s, n, err)
 		}
 	}
-	if buf.String() != "abcd" {
-		t.Errorf("kept %q, want %q", buf.String(), "abcd")
+	if string(c.Bytes()) != "abcd" {
+		t.Errorf("kept %q, want %q", c.Bytes(), "abcd")
 	}
 }

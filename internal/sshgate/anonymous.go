@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 )
 
 // A fetch of a repo outside the allowlist goes to GitHub over smart HTTP
@@ -65,11 +65,8 @@ var anonClient = &http.Client{
 // why is the allowlist's refusal, which every refusal here ends with. It
 // returns the repo GitHub served, which differs from repo after a
 // redirect. An error is the refusal to send the client.
-func (s *Server) fetchAnonymous(repo github.Repo, why string, in *bufio.Reader, out io.Writer, idle time.Duration) (github.Repo, error) {
-	base, err := url.Parse(s.gitURL())
-	if err != nil {
-		return repo, err
-	}
+func (s *Server) fetchAnonymous(repo gitref.Repo, why string, in *bufio.Reader, out io.Writer, idle time.Duration) (gitref.Repo, error) {
+	base := s.gitBase
 	ctx, cancel := context.WithTimeout(context.Background(), maxSession)
 	defer cancel()
 	served, adv, err := s.advertise(ctx, base, repo, why, idle)
@@ -95,16 +92,9 @@ func ended(in *bufio.Reader) bool {
 	return err != nil || string(next) == "0000"
 }
 
-func (s *Server) gitURL() string {
-	if s.GitURL != "" {
-		return strings.TrimRight(s.GitURL, "/")
-	}
-	return DefaultGitURL
-}
-
 // repoURL is repo's smart HTTP URL under base. It's built from the parsed
 // name, never from text GitHub or the client sent.
-func repoURL(base *url.URL, repo github.Repo) string {
+func repoURL(base *url.URL, repo gitref.Repo) string {
 	return base.Scheme + "://" + base.Host + "/" + repo.Owner + "/" + repo.Name + ".git"
 }
 
@@ -112,7 +102,7 @@ func repoURL(base *url.URL, repo github.Repo) string {
 // redirects only to another repo on the same host that the policy lets the
 // gate fetch without a credential. It returns the repo it ended at and the
 // capabilities as an SSH server would send them.
-func (s *Server) advertise(ctx context.Context, base *url.URL, repo github.Repo, why string, idle time.Duration) (github.Repo, []byte, error) {
+func (s *Server) advertise(ctx context.Context, base *url.URL, repo gitref.Repo, why string, idle time.Duration) (gitref.Repo, []byte, error) {
 	for range maxRedirects + 1 {
 		resp, err := send(ctx, http.MethodGet, repoURL(base, repo)+"/info/refs?service=git-upload-pack", nil, "", idle)
 		if err != nil {
@@ -124,7 +114,7 @@ func (s *Server) advertise(ctx context.Context, base *url.URL, repo github.Repo,
 			if err != nil {
 				return repo, nil, errors.New(err.Error() + " " + why)
 			}
-			if !s.Config.Anonymous(&next) {
+			if !s.cfg.Anonymous(&next) {
 				return next, nil, errors.New("GitHub redirected to " + next.String() + ", which the policy doesn't let hallpass fetch without a credential. " + why)
 			}
 			repo = next
@@ -150,19 +140,19 @@ func capabilities(resp *http.Response, why string) ([]byte, error) {
 
 // redirect reads where a redirect from info/refs goes. It follows only to
 // the same scheme and host, and only to another repo's info/refs.
-func redirect(base *url.URL, resp *http.Response) (github.Repo, error) {
+func redirect(base *url.URL, resp *http.Response) (gitref.Repo, error) {
 	loc, err := resp.Location()
 	refuse := errors.New("GitHub redirected somewhere hallpass doesn't follow.")
 	if err != nil || loc.Scheme != base.Scheme || !strings.EqualFold(loc.Host, base.Host) || loc.User != nil {
-		return github.Repo{}, refuse
+		return gitref.Repo{}, refuse
 	}
 	p, ok := strings.CutSuffix(loc.Path, "/info/refs")
 	if !ok || loc.RawQuery != "service=git-upload-pack" {
-		return github.Repo{}, refuse
+		return gitref.Repo{}, refuse
 	}
-	repo, err := github.ParseRepo(p)
+	repo, err := gitref.ParseRepo(p)
 	if err != nil {
-		return github.Repo{}, refuse
+		return gitref.Repo{}, refuse
 	}
 	return repo, nil
 }

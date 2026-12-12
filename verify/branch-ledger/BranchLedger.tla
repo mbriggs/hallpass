@@ -28,7 +28,7 @@ CONSTANTS
                 \* user runs ledger add (which takes a restart). FALSE
                 \* leaves these out, to keep a larger config small.
 
-Zero == 0  \* zeroOID in internal/policy/git.go: an absent ref, or no entry
+Zero == 0  \* gitref.ZeroOID in internal/gitpolicy/git.go: an absent ref, or no entry
 
 VARIABLES
     gh,          \* gh[n]: the commit GitHub's ref n points at, or Zero
@@ -50,14 +50,14 @@ vars == <<gh, ledger, ledgerFile, push, nextCommit, placed, handed, harmed, publ
 Commits == Zero..MaxCommit
 Used == 1..(nextCommit - 1)  \* commits that exist somewhere
 
-(* A ref command, as in policy.RefUpdate. *)
+(* A ref command, as in gitpolicy.RefUpdate. *)
 Cmds == [name : Names, old : Commits, new : Commits]
 IsCreate(c) == c.old = Zero   \* RefUpdate.Create
 IsDelete(c) == c.new = Zero   \* RefUpdate.Delete
 
 (* pc values for a push:
    "idle"      no push in flight
-   "received"  the broker has read the command section (policy.ReadPush)
+   "received"  the broker has read the command section (gitpolicy.ReadPush)
    "forwarded" CheckPush allowed it and the broker sent it to GitHub
    "answered"  GitHub answered; ok holds the names it applied, not yet
                recorded
@@ -111,7 +111,7 @@ Init ==
    fresh says whether every command's old commit is where that list has
    its ref. The model reads the list in this step, the latest it can be
    read; the user may change a branch after it.
-   Code: readAdvertisement and policy.ReadPush, called from relayPush in
+   Code: readAdvertisement and gitpolicy.ReadPush, called from relayPush in
    internal/sshgate/gate.go. *)
 AgentSendsPush(p) ==
     /\ push[p].pc = "idle"
@@ -140,7 +140,7 @@ AgentSendsPush(p) ==
    command fails, RefusePush refuses the whole push. The default-branch
    and protected-pattern rules don't depend on the ledger and are out of
    scope; Names holds no default or protected branch.
-   Code: policy.CheckPush and checkUpdate in internal/policy/git.go, with
+   Code: gitpolicy.CheckPush and checkUpdate in internal/gitpolicy/git.go, with
    Tip wired to s.Ledger.Tip in relayPush, and stale in
    internal/sshgate/gate.go. *)
 (* SharedTips abstracts the policy, PR identity and ancestry checks.
@@ -192,7 +192,7 @@ GitHubAnswers(p) ==
    branches.jsonl, so other Records can't come between; the append can
    fail, which leaves memory changed and the file as it was. Record
    writes nothing when memory already has the tip.
-   Code: policy.ReportStatus in internal/policy/git.go; the loop after
+   Code: gitpolicy.ReportStatus in internal/gitpolicy/git.go; the loop after
    the copy in relayPush; Ledger.Record in internal/sshgate/ledger.go. *)
 BrokerRecords(p) ==
     /\ push[p].pc = "answered"

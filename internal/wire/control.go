@@ -1,0 +1,61 @@
+// Package wire defines the broker's local socket protocols: the tagged JSON
+// request/response messages on the control socket and the framed byte stream
+// on the SSH socket. It has no internal package dependencies so clients never
+// pull in server code.
+package wire
+
+import "time"
+
+// ProtocolVersion is the v2 control-socket wire version.
+const ProtocolVersion = 2
+
+// MaxControlRequest bounds one control-socket request. A commit to sign
+// carries its whole message.
+const MaxControlRequest = 4 << 20
+
+// Request is what a client sends on the control socket.
+type Request struct {
+	Version int    `json:"version"`
+	Op      string `json:"op"` // "status", "sign", or "refusals"
+	// Check asks status to confirm the credentials with GitHub.
+	Check bool `json:"check,omitempty"`
+	// Data is the git object to sign.
+	Data []byte `json:"data,omitempty"`
+}
+
+// Response is what the broker sends back on the control socket. Error is set
+// alone on failure.
+type Response struct {
+	Refusals  map[string]uint64 `json:"refusals,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	Status    *Status           `json:"status,omitempty"`
+	Signature string            `json:"signature,omitempty"`
+}
+
+// Status describes the running broker.
+type Status struct {
+	Token   *CredStatus `json:"token,omitempty"`
+	SSH     *CredStatus `json:"ssh,omitempty"`
+	Signing *CredStatus `json:"signing,omitempty"`
+	Repos   []string    `json:"repos,omitempty"`
+	// Policy lists the global changes to the default operations.
+	Policy string `json:"policy,omitempty"`
+	// Checked is set when the request asked for a live check against GitHub.
+	Checked bool `json:"checked,omitempty"`
+	// Version is the running broker's build, and Binary the SHA-256 of
+	// its executable, so a client can tell it's running an old install.
+	Version string `json:"version,omitempty"`
+	Binary  string `json:"binary,omitempty"`
+}
+
+// CredStatus describes one credential.
+type CredStatus struct {
+	Problem    string    `json:"problem,omitempty"`
+	Login      string    `json:"login,omitempty"`
+	Source     string    `json:"source,omitempty"`
+	Created    time.Time `json:"created,omitzero"`
+	Expires    time.Time `json:"expires,omitzero"`
+	Public     string    `json:"public,omitempty"`
+	Addr       string    `json:"addr,omitempty"`
+	CheckError string    `json:"check_error,omitempty"`
+}

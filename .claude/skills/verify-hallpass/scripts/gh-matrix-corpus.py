@@ -1,6 +1,6 @@
 """Append a gh-matrix.sh capture to the policy corpus.
 
-    python3 -I gh-matrix-corpus.py OUT.jsonl internal/policy/testdata/gh-VERSION-capture.jsonl
+    python3 -I gh-matrix-corpus.py OUT.jsonl internal/apipolicy/testdata/gh-VERSION-capture.jsonl
 
 Keeps each request the broker allowed, and each it refused only because an
 operation is off ("agents may not ..."), since those must still classify.

@@ -17,7 +17,7 @@ feature_ssh() {
   case_ git-push-new
   check 0 '[new branch]      HEAD -> agent/fix' 'git push origin HEAD:agent/fix'
   fake_has "git-receive-pack 'acme/widgets.git'"
-  broker_has 'refs=[refs/heads/agent/fix]'
+  broker_has '"refs":["refs/heads/agent/fix"]'
   if refs | grep -q 'refs/heads/agent/fix '; then ok "the fake has agent/fix"; else fail "the fake lacks agent/fix"; fi
 
   case_ git-push-own
@@ -60,7 +60,7 @@ feature_ssh() {
   check fail "hallpass: Without a token, GitHub answered 401 Unauthorized. acme/secret isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow acme/secret" 'git ls-remote https://github.com/acme/secret'
   fake_has '"method":"GET","path":"/acme/secret.git/info/refs","query":"service=git-upload-pack","auth":"none","status":401'
   fake_lacks "acme/secret.git'"
-  broker_has 'repo=acme/secret op=upload-pack anonymous=true reason="Without a token'
+  broker_has '"repo":"acme/secret","op":"upload-pack","anonymous":true,"reason":"Without a token'
 
   case_ git-anonymous-private
   # acme/private is private: the fake's SSH would serve it to the broker's
@@ -78,7 +78,7 @@ feature_ssh() {
   fake_has '"method":"POST","path":"/octo/public.git/git-upload-pack","auth":"none","status":200'
   fake_lacks "octo/public.git'"
   fake_lacks '"auth":"wrong"'
-  broker_has 'repo=octo/public op=upload-pack anonymous=true exit=0'
+  broker_has '"repo":"octo/public","op":"upload-pack","anonymous":true,"exit":0'
   check 0 '' "git -C \"$S/public\" fetch -q"
   check 0 '' "git clone -q --depth 1 https://github.com/octo/public \"$S/public-shallow\""
   check 0 1 "git -C \"$S/public-shallow\" rev-list --count HEAD"
@@ -93,7 +93,7 @@ feature_ssh() {
   check 0 refs/heads/main 'git ls-remote https://github.com/octo/old'
   fake_has '"path":"/octo/old.git/info/refs"'
   fake_has '"path":"/octo/public.git/git-upload-pack"'
-  broker_has 'repo=octo/old op=upload-pack anonymous=true now=octo/public exit=0'
+  broker_has '"repo":"octo/old","op":"upload-pack","anonymous":true,"now":"octo/public","exit":0'
 
   case_ git-anonymous-other-host
   check fail "GitHub redirected somewhere hallpass doesn't follow. octo/away isn't in hallpass's allowlist" 'git ls-remote https://github.com/octo/away'
@@ -142,18 +142,18 @@ feature_ssh() {
   local hook="$S/gh-root/acme/widgets.git/hooks/update"
   printf '#!/bin/sh\ntest "$1" != refs/heads/agent/declined\n' > "$hook" && chmod +x "$hook"
   check fail 'hook declined' 'git push origin HEAD:agent/taken HEAD:agent/declined'
-  broker_has 'level=WARN msg=pushed'
-  broker_has 'refs=[refs/heads/agent/taken] rejected="[{\"ref\":\"refs/heads/agent/declined\",\"reason\":\"hook declined\"}]"'
-  broker_lacks 'msg=refused'
+  broker_has '"level":"WARN","msg":"pushed"'
+  broker_has '"refs":["refs/heads/agent/taken"],"rejected":[{"ref":"refs/heads/agent/declined","reason":"hook declined"}]'
+  broker_lacks '"msg":"refused"'
   if grep -qF '"branch":"agent/taken"' "$S/state/branches.jsonl" && ! grep -qF '"branch":"agent/declined"' "$S/state/branches.jsonl"; then
     ok "the ledger records agent/taken and not agent/declined"
   else fail "the ledger after a partly rejected push:"; sed 's/^/  /' "$S/state/branches.jsonl"; fi
 
   case_ git-push-github-rejects-all
   check fail 'hook declined' 'git push origin HEAD:agent/declined'
-  broker_has 'level=WARN msg=rejected'
-  broker_has 'refs=[] rejected="[{\"ref\":\"refs/heads/agent/declined\",\"reason\":\"hook declined\"}]"'
-  broker_lacks 'msg=refused'
+  broker_has '"level":"WARN","msg":"rejected"'
+  broker_has '"refs":[],"rejected":[{"ref":"refs/heads/agent/declined","reason":"hook declined"}]'
+  broker_lacks '"msg":"refused"'
   if grep -qF '"branch":"agent/declined"' "$S/state/branches.jsonl"; then fail "the ledger records agent/declined"; else ok "the ledger doesn't record agent/declined"; fi
   rm -f "$hook"
   check 0 '[deleted]         agent/taken' 'git push origin :agent/taken'

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 )
 
 // GitHub serves PRs on the issues routes too, so editing one there needs
@@ -99,8 +99,8 @@ func TestOwnPR(t *testing.T) {
 				io.WriteString(w, strings.Replace(pr, replace, "other", 1))
 			}
 		}))
-		s := Server{Config: &config.Config{APIURL: up.URL, Token: &config.Token{Login: "me"}}, Token: testToken}
-		got := s.OwnPR(t.Context(), github.Repo{Owner: "acme", Name: "widgets"}, "fix/a", "abc")
+		s := mustServer(t, Options{Config: &config.Config{APIURL: up.URL, Token: &config.Token{Login: "me"}}, Token: []byte(testToken)})
+		got := s.OwnPR(t.Context(), gitref.Repo{Owner: "acme", Name: "widgets"}, "fix/a", "abc")
 		up.Close()
 		if got != (replace == "") {
 			t.Error(replace, got)

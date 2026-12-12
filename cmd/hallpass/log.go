@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/mbriggs/hallpass/internal/audit"
-	"github.com/mbriggs/hallpass/internal/broker"
 	"github.com/mbriggs/hallpass/internal/client"
 	"github.com/mbriggs/hallpass/internal/config"
-	"github.com/mbriggs/hallpass/internal/github"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/system"
+	"github.com/mbriggs/hallpass/internal/wire"
 	"golang.org/x/term"
 )
 
@@ -41,7 +41,7 @@ func logCmd(args []string) error {
 	}
 	f := audit.Filter{Refused: *refused || *summary}
 	if *repo != "" {
-		r, err := github.ParseRepo(*repo)
+		r, err := gitref.ParseRepo(*repo)
 		if err != nil {
 			return err
 		}
@@ -62,7 +62,7 @@ func logCmd(args []string) error {
 		if *since != "" || *repo != "" || *all {
 			return errors.New("filtered or historical summaries require sudo")
 		}
-		resp, err := client.Ask(config.Socket("hallpass"), broker.Request{Op: "refusals"})
+		resp, err := client.Ask(config.Socket("hallpass"), wire.Request{Op: "refusals"})
 		if err != nil {
 			return err
 		}

@@ -27,13 +27,13 @@ func TestBodyThatNeverArrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	srv := &Server{
+	srv := mustServer(t, Options{
 		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}},
-		Token:     testToken,
+		Token:     []byte(testToken),
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
-		bodyWait:  100 * time.Millisecond,
-	}
+		BodyWait:  100 * time.Millisecond,
+	})
 	go srv.ServeGH(ln)
 
 	c, err := net.Dial("unix", sock)
