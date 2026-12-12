@@ -157,8 +157,14 @@ Settle with the user, for each operation they want:
 - **What it triggers.** `workflow.rerun` and `workflow.dispatch` run
   workflows with their secrets, and a deploy workflow deploys. `pr.merge`
   with a release-on-merge workflow ships with nobody reviewing.
+- **Branch access.** Start with the ledger. Ask whether agents should
+  extend the user's open same-repo PRs (`push.mine`) or all unprotected
+  non-default branches (`push.any`). Treat rewriting and deleting those
+  branches as separate decisions.
+- **Issue triage.** Ask whether agents may edit other authors' issues,
+  define labels, or manage milestones. Each has its own grant.
 - **Reads beyond the defaults.** Agents debugging deploys or CI may need
-  `read:environments`, `read:deployments`, `read:actions/variables`, or
+  `read:environments`, `read:actions/variables`, or
   `read:rulesets`. These are reads, so the risk is what they reveal.
   Actions logs are on by default, and can show secrets that masking missed.
 

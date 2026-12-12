@@ -1,6 +1,6 @@
 ---------------------------- MODULE BranchLedger ----------------------------
 (***************************************************************************)
-(* hallpass promises that agents may update or delete only the branches    *)
+(* By default hallpass promises that agents may update or delete only the branches    *)
 (* they created. The broker enforces it with the branch ledger, which      *)
 (* holds, for each branch, the commit an agent last pushed to it. A push   *)
 (* may create any non-default, unprotected branch. An update or delete     *)
@@ -19,6 +19,7 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
+    SharedTips, \* External authority for this exact old tip, separate from the ledger.
     Names,      \* branch names in the repo, none of them the default branch
     Pushes,     \* agent pushes that can be in flight at once
     MaxCommit,  \* bound on new commits, which bounds the state space
@@ -65,7 +66,7 @@ IsDelete(c) == c.new = Zero   \* RefUpdate.Delete
 PCs == {"idle", "received", "forwarded", "answered", "orphaned"}
 
 IdlePush == [pc |-> "idle", cmds |-> {}, atomic |-> FALSE, fresh |-> FALSE,
-             ok |-> {}]
+             ok |-> {}, borrowed |-> {}]
 
 TypeOK ==
     /\ gh \in [Names -> Commits]
@@ -73,7 +74,7 @@ TypeOK ==
     /\ ledgerFile \in [Names -> Commits]
     /\ push \in [Pushes -> [pc : PCs, cmds : SUBSET Cmds, atomic : BOOLEAN,
                             fresh : BOOLEAN,
-                            ok : SUBSET Names]]
+                            ok : SUBSET Names, borrowed : SUBSET Names]]
     /\ nextCommit \in 1..(MaxCommit + 1)
     /\ placed \subseteq Names \X Commits
     /\ handed \subseteq Names \X Commits
@@ -124,7 +125,7 @@ AgentSendsPush(p) ==
                                        (IF fresh <= MaxCommit THEN {fresh} ELSE {})
             /\ \A n \in S : ~(old[n] = Zero /\ new[n] = Zero)
             /\ push' = [push EXCEPT ![p] =
-                    [pc |-> "received", atomic |-> atomic, ok |-> {},
+                    [pc |-> "received", atomic |-> atomic, ok |-> {}, borrowed |-> {},
                      fresh |-> \A n \in S : old[n] = gh[n],
                      cmds |-> {[name |-> n, old |-> old[n], new |-> new[n]] : n \in S}]]
             /\ nextCommit' = IF \E n \in S : new[n] = fresh
@@ -142,12 +143,17 @@ AgentSendsPush(p) ==
    Code: policy.CheckPush and checkUpdate in internal/policy/git.go, with
    Tip wired to s.Ledger.Tip in relayPush, and stale in
    internal/sshgate/gate.go. *)
-Allowed(c) == IsCreate(c) \/ (c.old # Zero /\ c.old = ledger[c.name])
+(* SharedTips abstracts the policy, PR identity and ancestry checks.
+   The old SHA must still match at GitHub. Delegated updates never create
+   ledger authority, even after a restart. *)
+Owned(c) == IsCreate(c) \/ (c.old # Zero /\ c.old = ledger[c.name])
+Allowed(c) == Owned(c) \/ c.old \in SharedTips
 
 BrokerChecksPush(p) ==
     /\ push[p].pc = "received"
     /\ IF push[p].fresh /\ \A c \in push[p].cmds : Allowed(c)
-       THEN push' = [push EXCEPT ![p].pc = "forwarded"]
+       THEN push' = [push EXCEPT ![p].pc = "forwarded",
+            ![p].borrowed = {c.name : c \in {v \in push[p].cmds : ~Owned(v)}}]
        ELSE push' = [push EXCEPT ![p] = IdlePush]
     /\ UNCHANGED <<gh, ledger, ledgerFile, nextCommit, placed, handed, harmed, public>>
 
@@ -170,14 +176,14 @@ GitHubAnswers(p) ==
                    THEN (CHOOSE c \in applied : c.name = n).new
                    ELSE gh[n]]
        /\ placed' = placed \union
-                    {<<c.name, c.new>> : c \in {d \in applied : ~IsDelete(d)}}
+                    {<<c.name, c.new>> : c \in {d \in applied : ~IsDelete(d) /\ d.name \notin push[p].borrowed}}
        /\ public' = public \union ({c.new : c \in applied} \ {Zero})
        /\ harmed' = harmed \union
                     {c.name : c \in {d \in applied :
-                        ~IsCreate(d) /\ <<d.name, gh[d.name]>> \notin placed \union handed}}
+                        ~IsCreate(d) /\ gh[d.name] \notin SharedTips /\ <<d.name, gh[d.name]>> \notin placed \union handed}}
        /\ push' = [push EXCEPT ![p] =
                      IF push[p].pc = "orphaned" THEN IdlePush
-                     ELSE [push[p] EXCEPT !.pc = "answered", !.ok = names]]
+                     ELSE [push[p] EXCEPT !.pc = "answered", !.ok = names \ push[p].borrowed]]
     /\ UNCHANGED <<ledger, ledgerFile, nextCommit, handed>>
 
 (* For one ref GitHub reported "ok", the broker calls Ledger.Record with

@@ -15,6 +15,13 @@ import "slices"
 type Op string
 
 const (
+	PushMine         Op = "push.mine"
+	PushAny          Op = "push.any"
+	PushRewrite      Op = "push.rewrite"
+	PushDelete       Op = "push.delete"
+	LabelCreate      Op = "label.create"
+	Milestones       Op = "milestones"
+	IssueOthers      Op = "issue.edit-others"
 	PRCreate         Op = "pr.create"
 	PREdit           Op = "pr.edit"
 	PRReviewers      Op = "pr.request-review"
@@ -57,6 +64,13 @@ var All = []Info{
 	// fetch.
 	{Op: Anonymous, On: true, Does: "read and git fetch, without a credential, what the allowlist and read tables don't cover"},
 
+	{Op: PushMine, Does: "extend branches of your open PRs in this repo", Warn: "A collaborator may also have committed to your PR."},
+	{Op: PushAny, Does: "extend any unprotected non-default branch", Warn: "Includes other people's branches, even without a PR."},
+	{Op: PushRewrite, Does: "rewrite branches shared by push.mine or push.any", Warn: "A rewrite can discard commits."},
+	{Op: PushDelete, Does: "delete branches shared by push.mine or push.any", Warn: "A deletion can discard work."},
+	{Op: LabelCreate, Does: "create labels"},
+	{Op: Milestones, Does: "create, edit or close milestones"},
+	{Op: IssueOthers, Does: "edit and close other people's issues", Warn: "Requires issue.edit and does not cover PRs or comments."},
 	{Op: IssueCreate, Does: "open issues",
 		Warn: "Issues show as yours, and in a public repo anyone can read them."},
 	{Op: Assign, Does: "assign people to your PRs and issues",

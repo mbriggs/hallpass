@@ -172,7 +172,7 @@ func TestClassifyREST(t *testing.T) {
 		{"GET", "/repositories/123/contents", ``},
 		{"GET", "/orgs/acme/repos", ``},
 		{"GET", "/search/code?q=org%3Aacme+password", ``},
-		{"GET", "/search/issues?q=repo%3Aacme%2Fa+repo%3Aacme%2Fb", ``},
+		{"GET", "/search/issues?q=repo%3Aacme%2Fa+OR+repo%3Aacme%2Fb", ``},
 		// A second q would reach GitHub without the repo check.
 		{"GET", "/search/issues?q=repo%3Aacme%2Fwidgets&q=repo%3Aacme%2Fsecret", ``},
 		{"GET", "/repos/acme/widgets/pulls?state=open&state=closed", ``},

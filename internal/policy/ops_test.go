@@ -65,6 +65,9 @@ func TestEveryWriteHasAnOperation(t *testing.T) {
 		used[op.Anonymous] = true
 	}
 
+	for _, o := range []op.Op{op.PushMine, op.PushAny, op.PushRewrite, op.PushDelete, op.IssueOthers} {
+		known("conditional authority", o)
+	}
 	for _, info := range op.All {
 		if !used[info.Op] {
 			t.Errorf("no request needs %s, so allowing or denying it does nothing", info.Op)
@@ -102,5 +105,74 @@ func TestWriteWithoutOperationIsRefused(t *testing.T) {
 	}
 	if err := CheckOps([]op.Op{"nope"}, op.Set{"nope": true}, n.Repo); err == nil {
 		t.Error("CheckOps passed an operation op.All doesn't list")
+	}
+}
+
+func TestIssueEditOthers(t *testing.T) {
+	ops := op.Defaults()
+	allowed := func(github.Repo) (bool, op.Set, bool) { return true, ops, true }
+	use := NodeUse{Write: true, Authored: true, Types: []string{"Issue", "PullRequest"}, Ops: []op.Op{op.IssueEdit}}
+	issue := Node{Type: "Issue", Repo: github.Repo{Owner: "acme", Name: "widgets"}}
+	if CheckNode(use, issue, allowed) == nil {
+		t.Fatal("other authors allowed by default")
+	}
+	ops[op.IssueOthers] = true
+	if err := CheckNode(use, issue, allowed); err != nil {
+		t.Fatal(err)
+	}
+	pr := issue
+	pr.Type = "PullRequest"
+	if CheckNode(use, pr, allowed) == nil {
+		t.Fatal("issue grant allowed PR")
+	}
+	delete(ops, op.IssueEdit)
+	if CheckNode(use, issue, allowed) == nil {
+		t.Fatal("missing issue.edit")
+	}
+}
+
+func TestDefaultReadsAndOptionalWrites(t *testing.T) {
+	for _, path := range []string{"issues/7/reactions", "issues/comments/4/reactions", "pulls/comments/9/reactions", "deployments", "deployments/3/statuses", "branches/main/protection/required_pull_request_reviews", "branches/main/protection/required_status_checks"} {
+		r, err := ClassifyREST("GET", "/repos/acme/widgets/"+path, nil, nil)
+		if err != nil || r.Anonymous || r.Write {
+			t.Errorf("%s: %+v %v", path, r, err)
+		}
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		want               op.Op
+	}{
+		{"POST", "labels", `{"name":"bug","color":"dddddd"}`, op.LabelCreate},
+		{"POST", "milestones", `{"title":"ship"}`, op.Milestones},
+		{"PATCH", "milestones/1", `{"state":"closed"}`, op.Milestones},
+	} {
+		r, err := ClassifyREST(tc.method, "/repos/acme/widgets/"+tc.path, []byte(tc.body), nil)
+		if err != nil || !r.Write || len(r.Ops) != 1 || r.Ops[0] != tc.want || op.Defaults().Has(tc.want) {
+			t.Errorf("%s: %+v %v", tc.path, r, err)
+		}
+	}
+}
+
+func TestSharedBranchGates(t *testing.T) {
+	u := RefUpdate{Ref: "refs/heads/team", Old: strings.Repeat("a", 40), New: zeroOID}
+	b := Branches{Default: "main", Protected: []string{"release/*"}, Ops: op.Defaults(), Share: func(RefUpdate) bool { return true }}
+	if checkUpdate(u, b) == "" {
+		t.Fatal("shared deletion without push.delete")
+	}
+	b.Ops[op.PushDelete] = true
+	if why := checkUpdate(u, b); why != "" {
+		t.Fatal(why)
+	}
+	b.Share = nil
+	if checkUpdate(u, b) == "" {
+		t.Fatal("push.delete alone allowed deletion")
+	}
+	b.Share = func(RefUpdate) bool { return true }
+	for _, ref := range []string{"refs/heads/main", "refs/heads/release/v1", "refs/tags/v1"} {
+		u.Ref = ref
+		u.New = strings.Repeat("b", 40)
+		if checkUpdate(u, b) == "" {
+			t.Fatal(ref)
+		}
 	}
 }

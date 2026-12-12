@@ -6,18 +6,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/mbriggs/hallpass/internal/audit"
+	"github.com/mbriggs/hallpass/internal/broker"
+	"github.com/mbriggs/hallpass/internal/client"
+	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
 	"github.com/mbriggs/hallpass/internal/system"
 	"golang.org/x/term"
 )
 
 // logCmd prints the audit log, a line per request, or with --summary, the
-// refusals counted by repo and reason. It needs root, as reading the journal
-// or /var/log/hallpass.log does.
+// refusals counted by repo and reason. Only root can read the historical log.
+// Other users get aggregate counters from the running broker.
 func logCmd(args []string) error {
 	fs := flag.NewFlagSet("log", flag.ExitOnError)
 	refused := fs.Bool("refused", false, "show only refusals")
@@ -53,6 +58,26 @@ func logCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *summary && os.Geteuid() != 0 {
+		if *since != "" || *repo != "" || *all {
+			return errors.New("filtered or historical summaries require sudo")
+		}
+		resp, err := client.Ask(config.Socket("hallpass"), broker.Request{Op: "refusals"})
+		if err != nil {
+			return err
+		}
+		if resp.Error != "" {
+			return errors.New(resp.Error)
+		}
+		fmt.Println("Refusals since broker start (all permitted users)")
+		if len(resp.Refusals) == 0 {
+			fmt.Println("None")
+		}
+		for _, k := range slices.Sorted(maps.Keys(resp.Refusals)) {
+			fmt.Printf("%6d  %s\n", resp.Refusals[k], k)
+		}
+		return nil
+	}
 	if err := system.RequireRoot("log"); err != nil {
 		return err
 	}
@@ -68,7 +93,7 @@ func logCmd(args []string) error {
 }
 
 // logHelp is the first line of log's help, here and in the usage.
-const logHelp = "Prints what agents asked for and what was refused. Routine status checks are hidden; --all shows them."
+const logHelp = "Prints what agents asked for and what was refused. Without sudo, use log --summary for counts since broker start."
 
 // useColor decides whether to color the output. sudo's env_reset keeps TERM
 // but drops NO_COLOR unless sudoers lets the caller set it, so --color

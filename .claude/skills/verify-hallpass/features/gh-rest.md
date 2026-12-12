@@ -31,8 +31,8 @@ answer, gets 403 with a `hallpass: ` reason.
   forks.
 - `rest-token` adds the token: gh holds only a placeholder.
 - `rest-code-search*` covers `gh search code`, which goes with the token
-  only for one allowlisted repo, and comes back only when every result is
-  in that repo.
+  only when every named repo is allowlisted. Every result must come from
+  one of those repos.
 
 ## Driving it
 
@@ -83,10 +83,12 @@ answer, gets 403 with a `hallpass: ` reason.
 - `rest-code-search-pages`: `--limit 150` gets 101 results over two pages,
   the second through the `Link` header the fake sends.
 - `rest-code-search-no-repo` and `rest-code-search-owner` (`--owner`,
-  which gh sends as `user:`) are refused with the advice to use `--repo`,
-  and `rest-code-search-two-repos` with `allows one repo:`. Nothing reaches
+  which gh sends as `user:`) are refused with the advice to use `--repo`. Nothing reaches
   the fake. Without the check they'd go without the token and get
   GitHub's 401.
+- `rest-code-search-two-repos` accepts two allowlisted repos.
+  `rest-code-search-unlisted-second-repo` refuses the whole query before
+  it reaches the fake when the second repo is unlisted.
 - `rest-code-search-allowlist`: `--repo acme/secret` gets the allowlist
   message, and nothing reaches the fake.
 - `rest-code-search-other-repo-answer`: the fake answers a query holding

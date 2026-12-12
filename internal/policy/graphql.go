@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
@@ -232,11 +230,11 @@ func (w *walker) queryRoot(set ast.SelectionSet) error {
 			default:
 				return errorf("hallpass only allows GraphQL searches of type ISSUE or ISSUE_ADVANCED")
 			}
-			r, err := SearchRepo(q)
+			repos, err := searchRepos(q, false)
 			if err != nil {
 				return err
 			}
-			w.g.Repos = append(w.g.Repos, r)
+			w.g.Repos = append(w.g.Repos, repos...)
 			return w.selections(f, full, 1)
 		}
 		return errorf("hallpass doesn't allow the GraphQL query field %s", f.Name)
@@ -245,10 +243,14 @@ func (w *walker) queryRoot(set ast.SelectionSet) error {
 
 // asIssueSearch rewrites an ISSUE_ADVANCED search, which gh sends for
 // pr list --search and issue list --label/--search, into the ISSUE search
-// SearchRepo knows how to confine. Rewriting a variable changes it for every
+// for simple queries. Grouped expressions retain their original grammar. Rewriting a variable changes it for every
 // place the query reads it, so a variable rewritten here must appear nowhere
 // else in the operation.
 func (w *walker) asIssueSearch(f *ast.Field, q string) (string, error) {
+	// Keep grouping and quoted expressions in the advanced grammar.
+	if strings.Contains(q, `"`) || boolean.MatchString(q) || strings.Count(q, "(") > 1 || (strings.Contains(q, "(") && !strings.HasPrefix(q, "( ")) {
+		return q, nil
+	}
 	q, err := plainIssueQuery(q)
 	if err != nil {
 		return "", err
@@ -704,7 +706,11 @@ var identityFields = map[string]bool{
 	"Repository.viewerPermission": true,
 	"Repository.description":      true,
 	// gh pr status reads it through PullRequest.baseRef.
-	"BranchProtectionRule.requiresStrictStatusChecks": true,
+	"BranchProtectionRule.requiresStrictStatusChecks":   true,
+	"BranchProtectionRule.requiresStatusChecks":         true,
+	"BranchProtectionRule.requiredStatusCheckContexts":  true,
+	"BranchProtectionRule.requiresApprovingReviews":     true,
+	"BranchProtectionRule.requiredApprovingReviewCount": true,
 }
 
 // settingsTypes are objects that hold a repo's settings or its security
@@ -716,9 +722,8 @@ var identityFields = map[string]bool{
 // Ref.refUpdateRule, and a type with no repository field would otherwise
 // get the full view.
 //
-// BranchProtectionRule isn't here, because gh pr status reads one field of
-// it (see identityFields). It has a repository field, so reads see only
-// that field, and CheckField keeps a grant from opening the rest.
+// BranchProtectionRule exposes only the check and review requirements
+// in identityFields. CheckField keeps grants from opening the rest.
 var settingsTypes = map[string]bool{
 	"RepositoryRule": true, "RepositoryRuleset": true, "RepositoryRulesetBypassActor": true,
 	"RepositoryRuleConditions": true, "RefUpdateRule": true,
@@ -796,61 +801,6 @@ func init() {
 	`) {
 		sameRepo[e] = true
 	}
-}
-
-// SearchRepo reads the one repo an issue or PR search is confined to. The
-// broker must read the query exactly as GitHub does, since for a GraphQL
-// search nothing checks the answer. GitHub splits terms only at plain
-// spaces and reads repo: only in lowercase: after a tab, a line break, a
-// no-break space, or a parenthesis, or written REPO:, it takes repo: for
-// part of the term before it or for text, and searches every repo the
-// token can see. So the query must hold exactly one repo:OWNER/NAME, in
-// lowercase, at its start or after a plain space, and no other repo:,
-// org:, user:, or owner: anywhere. Boolean operators, quotes, and any
-// space or invisible character but a plain space are refused.
-func SearchRepo(q string) (github.Repo, error) {
-	// GitHub reads a quoted phrase as one term, so a repo: qualifier inside
-	// quotes isn't one. Refusing quotes keeps the broker and GitHub reading
-	// the query the same way.
-	if strings.ContainsAny(q, "\"'\\") {
-		return github.Repo{}, errorf("hallpass doesn't allow quotes in searches")
-	}
-	if !utf8.ValidString(q) {
-		return github.Repo{}, errorf("hallpass doesn't allow a search that isn't valid UTF-8")
-	}
-	for _, c := range q {
-		if c != ' ' && (unicode.IsSpace(c) || unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Zs)) {
-			return github.Repo{}, errorf("hallpass allows only plain spaces between the terms of a search, not %q", c)
-		}
-	}
-	for tok := range strings.FieldsSeq(strings.NewReplacer("(", " ", ")", " ").Replace(q)) {
-		if low := strings.ToLower(tok); low == "or" || low == "and" || low == "not" {
-			return github.Repo{}, errorf("hallpass doesn't allow boolean operators in searches")
-		}
-	}
-	name, found := "", false
-	for _, m := range scopes.FindAllStringSubmatchIndex(q, -1) {
-		switch scope := q[m[0]:m[1]]; {
-		case !strings.EqualFold(q[m[2]:m[3]], "repo"):
-			return github.Repo{}, errorf("hallpass searches only within one repo, so it doesn't allow %s", strings.TrimSpace(scope))
-		case found:
-			return github.Repo{}, errorf("hallpass allows one repo: qualifier per search")
-		case scope != "repo:" && scope != " repo:":
-			return github.Repo{}, errorf("hallpass needs repo: in lowercase, at the start of a search or after a space, not %s", strings.TrimSpace(scope))
-		}
-		found = true
-		name, _, _ = strings.Cut(q[m[1]:], " ")
-	}
-	if !found {
-		return github.Repo{}, errorf("hallpass searches only within one repo; add repo:OWNER/NAME")
-	}
-	// GitHub gets the text as written, so it must be the repo exactly,
-	// without the slashes or suffix ParseRepo would trim.
-	repo, err := github.ParseRepo(name)
-	if err == nil && repo.String() != name {
-		err = errorf("hallpass needs repo:OWNER/NAME exactly, not repo:%s", name)
-	}
-	return repo, err
 }
 
 type bind struct {
@@ -970,7 +920,7 @@ func CheckNode(use NodeUse, n Node, allowed func(github.Repo) (write bool, ops o
 		return errorf("%s is in %s, which isn't in hallpass's allowlist", use.Where, n.Repo)
 	case use.Write && !write:
 		return errorf("agents may only read %s", n.Repo)
-	case use.Authored && !n.Authored:
+	case use.Authored && !n.Authored && (n.Type != "Issue" || !slices.Contains(use.Ops, op.IssueEdit) || !ops.Has(op.IssueOthers)):
 		return errorf("agents may only change PRs, issues, and comments you wrote")
 	}
 	// A write that names no operation would pass CheckOps, so refuse it.

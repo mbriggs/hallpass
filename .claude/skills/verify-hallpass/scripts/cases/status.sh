@@ -18,6 +18,12 @@ feature_status() {
   check 0 '"login": "verifier"' 'hallpass status --json'
   check 0 '"checked": true' 'hallpass status --check --json'
 
+  if [ "$(id -u)" != 0 ]; then
+    case_ status-refusals
+    check 0 'Refusals since broker start' 'hallpass log --summary'
+    check fail 'require sudo' 'hallpass log --summary --since 2h'
+  fi
+
   case_ status-down
   check fail "can't reach the hallpass broker at $S/nowhere/hallpass.sock" "HALLPASS_RUN_DIR=\"$S/nowhere\" hallpass status"
 }

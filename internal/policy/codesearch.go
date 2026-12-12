@@ -3,6 +3,8 @@ package policy
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mbriggs/hallpass/internal/github"
 )
@@ -10,104 +12,119 @@ import (
 // scopes finds the qualifiers that pick which repos a search covers,
 // wherever they appear, quoted or not, and with any non-alphanumeric
 // character before them, so a query GitHub splits differently from the
-// broker still holds no scope but the one repo: the broker checked.
+// broker still names only repositories the broker checked.
 var scopes = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(repo|org|user|owner):`)
 
-// CodeSearchRepo reads the one repo a REST code search (GET /search/code)
-// is confined to. The query must name it with exactly one repo:OWNER/NAME,
-// as its own term outside quotes, and no org:, user:, or owner: anywhere.
-// Unlike SearchRepo, it allows quoted phrases, balanced and with gh's \"
-// escapes, since the broker also checks every result GitHub returns.
-func CodeSearchRepo(q string) (github.Repo, error) {
-	const add = "add repo:OWNER/NAME (gh search code --repo OWNER/NAME)"
-	n, at := 0, ""
-	for _, m := range scopes.FindAllStringSubmatch(q, -1) {
-		if strings.ToLower(m[1]) != "repo" {
-			return github.Repo{}, errorf("hallpass searches code only within one repo, so it doesn't allow %s: anywhere in the query, even in quotes; %s", strings.ToLower(m[1]), add)
+var boolean = regexp.MustCompile("(?i)(^|[ ()])(or|and|not)($|[ ()])")
+
+// Only top-level, standalone qualifiers can constrain the entire search.
+// Count raw scopes separately so a qualifier hidden in a phrase, negation,
+// or nested expression cannot silently change which repos GitHub searches.
+func searchRepos(q string, code bool) ([]github.Repo, error) {
+	if !utf8.ValidString(q) {
+		return nil, errorf("hallpass doesn't allow a search that isn't valid UTF-8")
+	}
+	for _, c := range q {
+		if c != ' ' && (unicode.IsSpace(c) || unicode.IsControl(c) || unicode.Is(unicode.Cf, c)) {
+			return nil, errorf("hallpass allows only plain spaces between search terms")
 		}
-		n, at = n+1, m[0]
 	}
-	switch {
-	case n == 0:
-		return github.Repo{}, errorf("hallpass searches code only within one repo; %s", add)
-	case n > 1:
-		return github.Repo{}, errorf("hallpass allows one repo: per code search, and doesn't allow repo: anywhere else in the query, even in quotes")
+	hint := "add repo:OWNER/NAME"
+	if code {
+		hint += " (gh search code --repo OWNER/NAME)"
 	}
-	terms, err := searchTerms(q)
-	if err != nil {
-		return github.Repo{}, err
+	raw := scopes.FindAllStringSubmatch(q, -1)
+	for _, m := range raw {
+		if !strings.EqualFold(m[1], "repo") {
+			return nil, errorf("hallpass doesn't allow %s: in a search; %s", strings.ToLower(m[1]), hint)
+		}
+		if m[0] != "repo:" && m[0] != " repo:" && (!code || !strings.EqualFold(strings.TrimPrefix(m[0], " "), "repo:")) {
+			return nil, errorf("hallpass needs repo: in lowercase, at the start or after a space, outside quotes")
+		}
 	}
-	for _, t := range terms {
-		if t.quoted {
+	var repos []github.Repo
+	depth, start := 0, 0
+	quoted := false
+	for i := 0; i <= len(q); i++ {
+		c := byte(' ')
+		if i < len(q) {
+			c = q[i]
+		}
+		if c == '\\' {
+			if !quoted || i+1 >= len(q) || (q[i+1] != '"' && q[i+1] != '\\') {
+				return nil, errorf("unsupported search escape")
+			}
+			i++
 			continue
 		}
-		switch low := strings.ToLower(t.text); {
-		case low == "or" || low == "and" || low == "not":
-			return github.Repo{}, errorf("hallpass doesn't allow boolean operators in searches; quote %s to search for the word", t.text)
-		case strings.HasPrefix(low, "repo:"):
-			// gh writes repo: after a space. Anything else before it is a
-			// place GitHub might split the query differently.
-			if at[0] != ' ' && len(at) != len("repo:") {
-				return github.Repo{}, errorf("hallpass needs a space before repo: in a code search")
+		if c == '"' {
+			quoted = !quoted
+			continue
+		}
+		if quoted || (c != ' ' && c != '(' && c != ')') {
+			continue
+		}
+		term := q[start:i]
+		if !code && strings.HasSuffix(term, ":") && strings.HasPrefix(strings.TrimLeft(q[i:], " "), "repo:") {
+			return nil, errorf("a search qualifier needs a value before the next term")
+		}
+		if depth == 0 && !strings.Contains(term, "\"") && boolean.MatchString(term) {
+			return nil, errorf("group boolean operators in parentheses outside repo: qualifiers")
+		}
+		if depth == 0 && strings.HasPrefix(strings.ToLower(term), "repo:") {
+			if c != ' ' || strings.Contains(term, "\"") {
+				return nil, errorf("use repo:OWNER/NAME outside quotes as a separate term")
 			}
-			// GitHub gets the text as written, so it must be the repo
-			// exactly, without the slashes or suffix ParseRepo would trim.
-			name := t.text[len("repo:"):]
+			name := term[5:]
 			repo, err := github.ParseRepo(name)
-			if err == nil && repo.String() != name {
-				err = errorf("hallpass needs repo:OWNER/NAME exactly, not repo:%s", name)
+			if err != nil {
+				return nil, err
 			}
-			return repo, err
+			if repo.String() != name {
+				return nil, errorf("hallpass needs repo:OWNER/NAME exactly, not repo:%s", name)
+			}
+			repos = append(repos, repo)
 		}
-	}
-	return github.Repo{}, errorf("hallpass reads repo:OWNER/NAME only as a term of its own, outside quotes; %s", add)
-}
-
-type searchTerm struct {
-	text   string
-	quoted bool
-}
-
-// searchTerms splits a search query into terms at spaces and parentheses
-// outside double quotes. Inside quotes, \" and \\ stand for " and \, as gh
-// writes a phrase that holds quotes. A term with any quoted part is quoted.
-func searchTerms(q string) ([]searchTerm, error) {
-	var out []searchTerm
-	var b strings.Builder
-	in, quoted := false, false
-	flush := func() {
-		if b.Len() > 0 || quoted {
-			out = append(out, searchTerm{b.String(), quoted})
+		if c == '(' {
+			depth++
 		}
-		b.Reset()
-		quoted = false
-	}
-	for i := 0; i < len(q); i++ {
-		c := q[i]
-		switch {
-		case in && c == '\\' && i+1 < len(q) && (q[i+1] == '"' || q[i+1] == '\\'):
-			i++
-			b.WriteByte(q[i])
-		case c == '"':
-			in, quoted = !in, true
-		case !in && strings.IndexByte(" \t\r\n()", c) >= 0:
-			flush()
-		default:
-			b.WriteByte(c)
+		if c == ')' {
+			depth--
 		}
+		if depth < 0 {
+			return nil, errorf("unbalanced search parentheses")
+		}
+		start = i + 1
 	}
-	if in {
+	if quoted {
 		return nil, errorf("hallpass doesn't allow a search with an unclosed quote")
 	}
-	flush()
-	return out, nil
+	if depth != 0 {
+		return nil, errorf("unbalanced search parentheses")
+	}
+	if len(raw) != len(repos) {
+		return nil, errorf("put repo:OWNER/NAME outside quotes and groups")
+	}
+	if len(repos) == 0 {
+		return nil, errorf("hallpass needs a scoped search; %s", hint)
+	}
+	return repos, nil
+}
+
+func searched(repos []github.Repo, name string) bool {
+	for _, r := range repos {
+		if strings.EqualFold(name, r.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // codeAnswer checks GitHub's answer to a code search confined to repo:
 // every result must be a file in repo, whatever GitHub made of the query.
 // The broker refuses the whole answer otherwise. The refusal doesn't name
 // the other repo, which may be a private one the allowlist doesn't cover.
-func codeAnswer(repo github.Repo) func(any) error {
+func codeAnswer(repos ...github.Repo) func(any) error {
 	return func(v any) error {
 		m, _ := v.(map[string]any)
 		items, ok := m["items"].([]any)
@@ -117,8 +134,8 @@ func codeAnswer(repo github.Repo) func(any) error {
 		for _, it := range items {
 			item, _ := it.(map[string]any)
 			r, _ := item["repository"].(map[string]any)
-			if name, _ := r["full_name"].(string); !strings.EqualFold(name, repo.String()) {
-				return errorf("GitHub answered a code search in %s with a result from another repo, so hallpass refused the whole answer. If %s was renamed, search under its new name", repo, repo)
+			if name, _ := r["full_name"].(string); !searched(repos, name) {
+				return errorf("GitHub answered a code search in %s with a result from another repo, so hallpass refused the whole answer. Check for renamed repositories", repos)
 			}
 		}
 		return nil
@@ -128,7 +145,7 @@ func codeAnswer(repo github.Repo) func(any) error {
 // issueAnswer checks GitHub's answer to an issue or PR search confined to
 // repo, as codeAnswer does for code: every result must be in repo, however
 // GitHub read the query.
-func issueAnswer(repo github.Repo) func(any) error {
+func issueAnswer(repos ...github.Repo) func(any) error {
 	return func(v any) error {
 		m, _ := v.(map[string]any)
 		items, ok := m["items"].([]any)
@@ -138,8 +155,8 @@ func issueAnswer(repo github.Repo) func(any) error {
 		for _, it := range items {
 			item, _ := it.(map[string]any)
 			url, _ := item["repository_url"].(string)
-			if _, name, ok := strings.CutLast(url, "/repos/"); !ok || !strings.EqualFold(name, repo.String()) {
-				return errorf("GitHub answered a search in %s with a result from another repo, so hallpass refused the whole answer. If %s was renamed, search under its new name", repo, repo)
+			if _, name, ok := strings.CutLast(url, "/repos/"); !ok || !searched(repos, name) {
+				return errorf("GitHub answered a search in %s with a result from another repo, so hallpass refused the whole answer. Check for renamed repositories", repos)
 			}
 		}
 		return nil

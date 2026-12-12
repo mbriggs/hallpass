@@ -41,9 +41,7 @@ func TestRESTReadsStayInRepo(t *testing.T) {
 		"/repos/acme/widgets/contents/README.md?ref=x-1-g385d8f07": "full SHA",
 		"/repos/acme/widgets/commits?sha=x-1-g385d8f07e2":          "full SHA",
 		// The read floor refuses branch protection before any other check.
-		"/repos/acme/widgets/branches/main/protection":                               "never allows reading",
-		"/repos/acme/widgets/branches/feature/x/protection/required_status_checks":   "never allows reading",
-		"/repos/acme/widgets/branches/main/protection/required_pull_request_reviews": "never allows reading",
+		"/repos/acme/widgets/branches/main/protection": "never allows reading",
 	}
 	for target, want := range refused {
 		r, err := ClassifyREST("GET", target, nil, nil)
@@ -111,18 +109,18 @@ func TestGraphQLReadsStayInRepo(t *testing.T) {
 		body []byte
 		want string
 	}{
-		"user search":                     {gql(`query($q:String!){search(query:$q,type:USER,first:5){nodes{... on User{repositories(first:5){nodes{name}}}}}}`, map[string]any{"q": "repo:acme/widgets"}), "type ISSUE"},
-		"repo search":                     {gql(`query($q:String!){search(query:$q,type:REPOSITORY,first:5){repositoryCount}}`, map[string]any{"q": "repo:acme/widgets"}), "type ISSUE"},
-		"follow renames":                  {gql(`{repository(owner:"acme",name:"widgets",followRenames:true){name}}`, nil), "followRenames: false"},
-		"renames variable":                {gql(`query($f:Boolean!){repository(owner:"acme",name:"widgets",followRenames:$f){name}}`, map[string]any{"f": false}), "followRenames: false"},
-		"deploy keys":                     {gql(`{repository(owner:"acme",name:"widgets"){deployKeys(first:5){nodes{key}}}}`, nil), "Repository.deployKeys"},
-		"rulesets":                        {gql(`{repository(owner:"acme",name:"widgets"){rulesets(first:5){nodes{name}}}}`, nil), "Repository.rulesets"},
-		"codeowners":                      {gql(`{repository(owner:"acme",name:"widgets"){codeowners{errors{kind}}}}`, nil), "Repository.codeowners"},
-		"interaction limits":              {gql(`{repository(owner:"acme",name:"widgets"){interactionAbility{limit}}}`, nil), "Repository.interactionAbility"},
-		"protection rules":                {gql(`{repository(owner:"acme",name:"widgets"){branchProtectionRules(first:5){nodes{pattern}}}}`, nil), "Repository.branchProtectionRules"},
-		"custom properties":               {gql(`{repository(owner:"acme",name:"widgets"){repositoryCustomPropertyValues(first:5){nodes{propertyName value}}}}`, nil), "Repository.repositoryCustomPropertyValues"},
-		"environment protection":          {gql(`{repository(owner:"acme",name:"widgets"){environment(name:"production"){protectionRules(first:5){nodes{timeout}}}}}`, nil), "Environment.protectionRules"},
-		"protection beyond the one field": {gql(`{repository(owner:"acme",name:"widgets"){pullRequest(number:1){baseRef{branchProtectionRule{pattern}}}}}`, nil), "BranchProtectionRule.pattern"},
+		"user search":                    {gql(`query($q:String!){search(query:$q,type:USER,first:5){nodes{... on User{repositories(first:5){nodes{name}}}}}}`, map[string]any{"q": "repo:acme/widgets"}), "type ISSUE"},
+		"repo search":                    {gql(`query($q:String!){search(query:$q,type:REPOSITORY,first:5){repositoryCount}}`, map[string]any{"q": "repo:acme/widgets"}), "type ISSUE"},
+		"follow renames":                 {gql(`{repository(owner:"acme",name:"widgets",followRenames:true){name}}`, nil), "followRenames: false"},
+		"renames variable":               {gql(`query($f:Boolean!){repository(owner:"acme",name:"widgets",followRenames:$f){name}}`, map[string]any{"f": false}), "followRenames: false"},
+		"deploy keys":                    {gql(`{repository(owner:"acme",name:"widgets"){deployKeys(first:5){nodes{key}}}}`, nil), "Repository.deployKeys"},
+		"rulesets":                       {gql(`{repository(owner:"acme",name:"widgets"){rulesets(first:5){nodes{name}}}}`, nil), "Repository.rulesets"},
+		"codeowners":                     {gql(`{repository(owner:"acme",name:"widgets"){codeowners{errors{kind}}}}`, nil), "Repository.codeowners"},
+		"interaction limits":             {gql(`{repository(owner:"acme",name:"widgets"){interactionAbility{limit}}}`, nil), "Repository.interactionAbility"},
+		"protection rules":               {gql(`{repository(owner:"acme",name:"widgets"){branchProtectionRules(first:5){nodes{pattern}}}}`, nil), "Repository.branchProtectionRules"},
+		"custom properties":              {gql(`{repository(owner:"acme",name:"widgets"){repositoryCustomPropertyValues(first:5){nodes{propertyName value}}}}`, nil), "Repository.repositoryCustomPropertyValues"},
+		"environment protection":         {gql(`{repository(owner:"acme",name:"widgets"){environment(name:"production"){protectionRules(first:5){nodes{timeout}}}}}`, nil), "Environment.protectionRules"},
+		"protection beyond requirements": {gql(`{repository(owner:"acme",name:"widgets"){pullRequest(number:1){baseRef{branchProtectionRule{pattern}}}}}`, nil), "BranchProtectionRule.pattern"},
 		// Settings reached through an object other than Repository.
 		"a ref's rules":                  {gql(`{repository(owner:"acme",name:"widgets"){defaultBranchRef{rules(first:10){nodes{type}}}}}`, nil), "Ref.rules"},
 		"a ref's ruleset":                {gql(`{repository(owner:"acme",name:"widgets"){ref(qualifiedName:"refs/heads/main"){rules(first:10){nodes{repositoryRuleset{name}}}}}}`, nil), "Ref.rules"},
@@ -171,7 +169,7 @@ func TestGraphQLReadsStayInRepo(t *testing.T) {
 		"renames off":                     {gql(`{repository(owner:"acme",name:"widgets",followRenames:false){name}}`, nil), "followRenames: false", ""},
 		"linked issue's repo description": {gql(`{repository(owner:"acme",name:"widgets"){issue(number:1){parent{repository{nameWithOwner description}}}}}`, nil), "description", ""},
 		"linked issue's repo name":        {gql(`{repository(owner:"acme",name:"widgets"){issue(number:1){parent{repository{nameWithOwner}}}}}`, nil), "nameWithOwner", ""},
-		"strict checks":                   {gql(`{repository(owner:"acme",name:"widgets"){pullRequest(number:1){baseRef{branchProtectionRule{requiresStrictStatusChecks}}}}}`, nil), "requiresStrictStatusChecks", ""},
+		"strict checks":                   {gql(`{repository(owner:"acme",name:"widgets"){pullRequest(number:1){baseRef{branchProtectionRule{requiresStrictStatusChecks requiresStatusChecks requiredStatusCheckContexts requiresApprovingReviews requiredApprovingReviewCount}}}}}`, nil), "requiresStrictStatusChecks", ""},
 		"full SHA object":                 {gql(`{repository(owner:"acme",name:"widgets"){object(expression:"`+sha+`:README.md"){id}}}`, nil), sha, ""},
 		"branch object":                   {gql(`{repository(owner:"acme",name:"widgets"){object(expression:"main:README.md"){id}}}`, nil), "main:README.md", ""},
 		"100 node IDs":                    {gql(`query($ids:[ID!]!){nodes(ids:$ids){id}}`, ids(100)), "I_99", ""},

@@ -167,7 +167,8 @@ func serve(args []string) error {
 	stateDir := fs.String("state-dir", config.StateDir(), "directory for the branch ledger and the push spool")
 	fs.Parse(args)
 
-	log := slog.New(slog.NewTextHandler(system.LogOutput(), &slog.HandlerOptions{ReplaceAttr: audit.BoundAttr}))
+	counts := new(audit.Counters)
+	log := slog.New(slog.NewMultiHandler(counts, slog.NewTextHandler(system.LogOutput(), &slog.HandlerOptions{ReplaceAttr: audit.BoundAttr})))
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
@@ -177,7 +178,7 @@ func serve(args []string) error {
 		log.Error("credential didn't load", "credential", name, "problem", p)
 	}
 	self, _ := os.Executable()
-	ctl := &broker.Server{Config: cfg, Creds: creds, Log: log, Version: version, Binary: fileHash(self)}
+	ctl := &broker.Server{Refusals: counts.Snapshot, Config: cfg, Creds: creds, Log: log, Version: version, Binary: fileHash(self)}
 
 	px := &proxy.Server{
 		Config:    cfg,
@@ -216,6 +217,7 @@ func serve(args []string) error {
 	gate := &sshgate.Server{
 		Config:    cfg,
 		Signer:    creds.SSH,
+		OwnPR:     px.OwnPR,
 		Ledger:    sshgate.OpenLedger(*stateDir + "/branches.jsonl"),
 		Spool:     spool,
 		Log:       log,

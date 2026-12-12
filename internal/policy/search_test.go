@@ -49,14 +49,8 @@ func TestAdvancedSearchIsSentAsIssue(t *testing.T) {
 	}
 
 	for _, q := range []string{
-		"( a ) repo:acme/widgets ( b )",
-		"(a) repo:acme/widgets",
-		"( a ( b ) ) repo:acme/widgets",
 		"( label: ) repo:acme/widgets",
 		"label: repo:acme/widgets",
-		"( a OR b ) repo:acme/widgets",
-		`( "a b" ) repo:acme/widgets`,
-		"( a ) repo:acme/widgets repo:acme/secret",
 		"( a ) org:acme",
 		"( a )",
 	} {
@@ -142,6 +136,25 @@ func TestAdvancedSearchIsSentAsIssue(t *testing.T) {
 	}
 }
 
+func TestGroupedSearch(t *testing.T) {
+	q := `( "it's down" OR label:"needs review" ) repo:acme/widgets repo:acme/tools`
+	g, err := ClassifyGraphQL(gql(`query($q:String!){search(query:$q,type:ISSUE_ADVANCED,first:5){issueCount}}`, map[string]any{"q": q}), nil)
+	if err != nil || len(g.Repos) != 2 || !strings.Contains(string(g.Body), "ISSUE_ADVANCED") {
+		t.Fatalf("%+v %v", g, err)
+	}
+	for _, route := range []string{"issues", "code"} {
+		r, err := ClassifyREST("GET", "/search/"+route+"?q="+url.QueryEscape(q), nil, nil)
+		if err != nil || len(r.SearchRepos) != 2 || r.Anonymous {
+			t.Fatalf("%+v %v", r, err)
+		}
+		for _, name := range []string{"acme/widgets", "acme/tools", "acme/secret"} {
+			item := map[string]any{"repository_url": "https://api.github.com/repos/" + name, "repository": map[string]any{"full_name": name}}
+			if (r.Answer(map[string]any{"items": []any{item}}) == nil) != (name != "acme/secret") {
+				t.Fatal(name)
+			}
+		}
+	}
+}
 func TestSearchRepo(t *testing.T) {
 	t.Parallel()
 	allowed := []string{
@@ -152,8 +165,8 @@ func TestSearchRepo(t *testing.T) {
 		`repo:acme/widgets superuser: café`,
 	}
 	for _, q := range allowed {
-		repo, err := SearchRepo(q)
-		if err != nil || repo.String() != "acme/widgets" {
+		repo, err := searchRepos(q, false)
+		if err != nil || len(repo) != 1 || repo[0].String() != "acme/widgets" {
 			t.Errorf("%q: %v, %v", q, repo, err)
 		}
 	}
@@ -176,25 +189,22 @@ func TestSearchRepo(t *testing.T) {
 		{"secret x.repo:acme/widgets", "after a space"},
 
 		{"secret", "add repo:OWNER/NAME"},
-		{"repo:acme/widgets repo:acme/secret", "one repo:"},
-		{"repo:acme/widgets x,repo:acme/secret", "one repo:"},
+		{"repo:acme/widgets x,repo:acme/secret", "after a space"},
 		{"repo:acme/widgets org:acme", "doesn't allow org:"},
-		{"repo:acme/widgets -user:acme", "doesn't allow -user:"},
-		{"repo:acme/widgets (OWNER:acme)", "doesn't allow (OWNER:"},
+		{"repo:acme/widgets -user:acme", "doesn't allow user:"},
+		{"repo:acme/widgets (OWNER:acme)", "doesn't allow owner:"},
 		{"repo:acme/widgets bug OR feature", "boolean operators"},
-		{"repo:acme/widgets (not) bug", "boolean operators"},
 		{`label:"x repo:acme/widgets y"`, "quotes"},
-		{`repo:acme/widgets it's`, "quotes"},
 		{"repo:acme/widgets \xff", "valid UTF-8"},
 		{"repo:acme", "not a GitHub repo path"},
 		{"repo:acme/widgets,acme/secret", "not a GitHub repo path"},
-		{"repo:acme/widgets)", "not a GitHub repo path"},
+		{"repo:acme/widgets)", "outside quotes"},
 		{"repo:repo:acme/widgets", "not a GitHub repo path"},
 		{"repo:/acme/widgets/", "repo:OWNER/NAME exactly"},
 		{"repo:acme/widgets.git", "repo:OWNER/NAME exactly"},
 	}
 	for _, c := range refused {
-		if repo, err := SearchRepo(c.q); err == nil || !strings.Contains(err.Error(), c.want) {
+		if repo, err := searchRepos(c.q, false); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: %v, %v, want %q", c.q, repo, err, c.want)
 		}
 	}
