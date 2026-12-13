@@ -2,9 +2,11 @@
 // socket.
 //
 // A client sends one JSON request line and reads one JSON response. The kernel
-// reports each client's uid, and only uids in the config get an answer. The
-// control socket never returns a credential. git and gh reach GitHub through
-// the broker's other sockets, which use the credentials themselves.
+// reports each client's uid, and only uids in the config get an answer. git
+// and gh reach GitHub through the broker's other sockets, which never hand out
+// long-lived credentials. For configured AWS profiles, the broker keeps the
+// IAM user access key sealed inside the broker and mints short-lived STS role
+// sessions on demand.
 package broker
 
 import (
@@ -22,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mbriggs/hallpass/internal/awssts"
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
 	"github.com/mbriggs/hallpass/internal/gitref"
@@ -36,20 +39,29 @@ type Creds struct {
 	Token   []byte
 	SSH     crypto.Signer
 	Signing crypto.Signer
+	AWS     map[string]awssts.SourceCreds
 	// Problems explains, per credential, why one the config names didn't
 	// load.
 	Problems map[string]string
 }
 
-// Close wipes the in-memory token bytes.
+// Close wipes the in-memory token and AWS secret key bytes.
 func (c *Creds) Close() {
 	clear(c.Token)
 	c.Token = nil
+	for name, src := range c.AWS {
+		src.Close()
+		delete(c.AWS, name)
+	}
+	c.AWS = nil
 }
 
 // LoadCreds loads whatever credentials cfg names.
 func LoadCreds(cfg *config.Config) Creds {
-	c := Creds{Problems: map[string]string{}}
+	c := Creds{
+		AWS:      map[string]awssts.SourceCreds{},
+		Problems: map[string]string{},
+	}
 	if cfg.Token != nil {
 		if ref, err := gitref.ParseKeyRef(cfg.Token.Secret); err != nil {
 			c.Problems["token"] = err.Error()
@@ -77,6 +89,25 @@ func LoadCreds(cfg *config.Config) Creds {
 	}
 	c.SSH = load("ssh", cfg.SSH)
 	c.Signing = load("signing", cfg.Signing)
+	for _, p := range cfg.AWS {
+		ref, err := gitref.ParseKeyRef(p.Secret)
+		if err != nil {
+			c.Problems["aws:"+p.Name] = err.Error()
+			continue
+		}
+		raw, err := keys.Unseal(ref.Backend, ref.Path)
+		if err != nil {
+			c.Problems["aws:"+p.Name] = "can't unseal the AWS key: " + err.Error()
+			continue
+		}
+		src, err := awssts.ParseSourceCreds(raw)
+		clear(raw)
+		if err != nil {
+			c.Problems["aws:"+p.Name] = "can't parse the AWS key: " + err.Error()
+			continue
+		}
+		c.AWS[p.Name] = src
+	}
 	return c
 }
 
@@ -100,6 +131,8 @@ type Server struct {
 	cfg      *config.Snapshot
 	credsMu  sync.RWMutex
 	creds    Creds
+	awsCache *awsSessionCache
+	now      func() time.Time
 	log      *slog.Logger
 	http     *http.Client
 	sshCheck func() (login, addr string, err error)
@@ -122,10 +155,13 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	creds := opts.Creds
 	creds.Token = slices.Clone(opts.Creds.Token)
+	creds.AWS = cloneAWSCreds(opts.Creds.AWS)
 	return &Server{
 		refusals: opts.Refusals,
 		cfg:      opts.Config.Snapshot(),
 		creds:    creds,
+		awsCache: newAWSSessionCache(),
+		now:      time.Now,
 		log:      log,
 		http:     hc,
 		sshCheck: opts.SSHCheck,
@@ -134,8 +170,10 @@ func NewServer(opts Options) (*Server, error) {
 	}, nil
 }
 
-// Close wipes the server's owned copy of the API token bytes.
+// Close wipes the server's owned copies of API token bytes, AWS source keys,
+// and cached STS sessions.
 func (s *Server) Close() {
+	s.awsCache.Close()
 	s.credsMu.Lock()
 	s.creds.Close()
 	s.credsMu.Unlock()
@@ -209,6 +247,8 @@ func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) wire.Resp
 		return wire.Response{Status: s.status(req.Check)}
 	case "sign":
 		return s.sign(req.Data, log)
+	case "aws-cred":
+		return s.awsCred(req.Profile, log)
 	}
 	return refuse(fmt.Sprintf("unknown op %q", req.Op))
 }
@@ -261,6 +301,7 @@ func (s *Server) status(check bool) *wire.Status {
 	if k := cfg.Signing(); k != nil {
 		st.Signing = &wire.CredStatus{Problem: s.creds.Problems["signing"], Public: k.Public}
 	}
+	st.AWS = s.awsStatus(check)
 	st.Policy = opChanges(cfg.Allow(), cfg.Deny())
 	for _, r := range cfg.Repos() {
 		e := r.Match

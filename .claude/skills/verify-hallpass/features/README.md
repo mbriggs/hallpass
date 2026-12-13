@@ -51,6 +51,8 @@ answers 429.
   default, protected, colleague, tag, workflow, and read-only pushes, the
   renamed-repo check, and `push.default`.
 - [Signed commits](./signing.md): `git commit -S` through `hallpass-sign`.
+- [AWS STS profiles](./aws.md): `hallpass aws list` and `hallpass aws cred`
+  through the control socket and fake STS endpoint.
 - [Status](./status.md): `hallpass status`, `--check`, `--json`, and the
   broker-down error.
 

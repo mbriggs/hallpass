@@ -17,6 +17,7 @@ type Snapshot struct {
 	uids              []uint32
 	protectedBranches []string
 	api               string
+	stsURL            string
 
 	token   *Token
 	ssh     *Key
@@ -24,6 +25,8 @@ type Snapshot struct {
 	allow   []Grant
 	deny    []Grant
 	repos   []Repo
+	aws     []AWSProfile
+	awsByID map[string]AWSProfile
 
 	globalAnon  bool
 	globalReads []apipolicy.ReadLayer
@@ -47,11 +50,17 @@ func (c *Config) Snapshot() *Snapshot {
 		uids:              slices.Clone(c.UIDs),
 		protectedBranches: slices.Clone(c.ProtectedBranches),
 		api:               c.API(),
+		stsURL:            strings.TrimRight(c.STSURL, "/"),
 		allow:             slices.Clone(c.Allow),
 		deny:              slices.Clone(c.Deny),
 		repos:             cloneRepos(c.Repos),
+		aws:               slices.Clone(c.AWS),
+		awsByID:           make(map[string]AWSProfile, len(c.AWS)),
 		exact:             map[string]*compiledRepo{},
 		wild:              map[string]*compiledRepo{},
+	}
+	for _, p := range s.aws {
+		s.awsByID[p.Name] = p
 	}
 	if c.Token != nil {
 		t := *c.Token
@@ -216,6 +225,18 @@ func (s *Snapshot) Deny() []Grant { return slices.Clone(s.deny) }
 
 // Repos returns a deep copy of the allowlist entries.
 func (s *Snapshot) Repos() []Repo { return cloneRepos(s.repos) }
+
+// AWSProfiles returns a copy of the configured AWS STS profiles.
+func (s *Snapshot) AWSProfiles() []AWSProfile { return slices.Clone(s.aws) }
+
+// AWSProfile looks up a configured AWS STS profile by name.
+func (s *Snapshot) AWSProfile(name string) (AWSProfile, bool) {
+	p, ok := s.awsByID[name]
+	return p, ok
+}
+
+// STSURL returns the configured test STS endpoint override, or "".
+func (s *Snapshot) STSURL() string { return s.stsURL }
 
 func opsFromDecisions(ds []Decision) op.Set {
 	var ops op.Set

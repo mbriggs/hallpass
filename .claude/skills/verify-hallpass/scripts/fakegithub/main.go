@@ -73,6 +73,7 @@ func main() {
 	ready := flag.String("ready", "", "file to write the base URL to once listening")
 	clientKey := flag.String("ssh-client-key", "", "authorized_keys line of the one key git over SSH accepts")
 	sshReady := flag.String("ssh-ready", "", "file to write the SSH address and host key to once listening")
+	awsKeyID := flag.String("aws-key-id", "", "optional AWS access key ID accepted on POST /sts")
 	flag.Parse()
 	if *root == "" || *tokenFile == "" || *logPath == "" || *ready == "" || *clientKey == "" || *sshReady == "" {
 		log.Fatal("fakegithub: -root, -token-file, -log, -ready, -ssh-client-key, and -ssh-ready are required")
@@ -97,12 +98,18 @@ func main() {
 
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body []byte
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/sts" {
 			body, _ = io.ReadAll(io.LimitReader(r.Body, 1<<20))
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		auth := "none"
 		switch got := r.Header.Get("Authorization"); {
+		case r.URL.Path == "/sts" && *awsKeyID != "":
+			if strings.HasPrefix(got, "AWS4-HMAC-SHA256 Credential="+*awsKeyID+"/") {
+				auth = "aws-ok"
+			} else if got != "" {
+				auth = "wrong"
+			}
 		case got == "token "+token:
 			auth = "token-ok"
 		case got != "":
@@ -116,6 +123,10 @@ func main() {
 			}
 			record(entry{Time: now(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: auth, Status: rec.status, Body: b})
 		}()
+		if r.URL.Path == "/sts" && *awsKeyID != "" {
+			fakeSTS(rec, r, auth, string(body))
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
 			gitHTTP(rec, r, *root)
 			return
@@ -153,6 +164,39 @@ func main() {
 	}
 	fmt.Println("fakegithub listening on", url)
 	log.Fatal(http.Serve(ln, h))
+}
+
+func fakeSTS(w http.ResponseWriter, r *http.Request, auth, body string) {
+	w.Header().Set("Content-Type", "text/xml")
+	if r.Method != http.MethodPost || auth != "aws-ok" {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>InvalidClientTokenId</Code><Message>bad AWS source key</Message></Error></ErrorResponse>`)
+		return
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil || form.Get("Action") != "AssumeRole" || form.Get("RoleArn") == "" || form.Get("RoleSessionName") == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>ValidationError</Code><Message>missing AssumeRole parameters</Message></Error></ErrorResponse>`)
+		return
+	}
+	roleName := form.Get("RoleArn")
+	if i := strings.LastIndex(roleName, "/"); i >= 0 {
+		roleName = roleName[i+1:]
+	}
+	exp := time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
+	_, _ = fmt.Fprintf(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <AssumeRoleResult>
+    <AssumedRoleUser>
+      <Arn>arn:aws:sts::123456789012:assumed-role/%s/%s</Arn>
+    </AssumedRoleUser>
+    <Credentials>
+      <AccessKeyId>ASIAVERIFY0000000001</AccessKeyId>
+      <SecretAccessKey>VerifyTempSecret0000000001</SecretAccessKey>
+      <SessionToken>VerifySessionToken0000000001</SessionToken>
+      <Expiration>%s</Expiration>
+    </Credentials>
+  </AssumeRoleResult>
+</AssumeRoleResponse>`, roleName, form.Get("RoleSessionName"), exp)
 }
 
 // api answers the calls gh and the broker make. acme/widgets exists, with

@@ -1,11 +1,11 @@
 # hallpass
 
-hallpass lets coding agents use git and gh on GitHub without holding a
-credential. A broker runs as its own user and holds up to three: a GitHub
-token, an SSH key, and a signing key. git and gh send their requests through
+hallpass lets coding agents use git, gh, and AWS STS profiles without holding a
+long-lived credential. A broker runs as its own user and holds the secrets: a GitHub
+token, an SSH key, a signing key, and optional AWS IAM user access keys. git and gh send their requests through
 the broker's Unix sockets. The broker checks each request against a policy,
 uses the credential itself, and logs the request. Nothing hallpass puts in
-an agent's reach holds a secret, so code that goes around the broker reaches
+an agent's reach holds a long-lived secret, so code that goes around the broker reaches
 GitHub with none of hallpass's credentials. Your own credentials are yours to
 lock down; see [Use your own credentials](#use-your-own-credentials).
 
@@ -16,6 +16,7 @@ Each credential is optional and turns on its own features:
 | Token: a device login or a classic PAT, `repo` scope only | gh, and the check that follows a renamed repo's old name only to an allowed new name |
 | SSH key, ECDSA P-256 | git |
 | Signing key, ECDSA P-256 | signed commits and tags |
+| AWS IAM user access key, one per profile | short-lived STS sessions via `credential_process` |
 
 Where each one is kept, and who can reach it, depends on the platform. See
 [Protection by platform](#protection-by-platform).
@@ -560,6 +561,46 @@ provenance. Verify a download before running it as root:
 gh attestation verify hallpass-linux-amd64 --repo mbriggs/hallpass
 ```
 
+## AWS STS profiles
+
+hallpass can seal a long-lived AWS IAM user access key per named profile and
+mint short-lived STS `AssumeRole` sessions on demand for AWS CLI, OpenTofu,
+Terraform, and SDKs through AWS `credential_process`. The IAM user only needs
+`sts:AssumeRole` on the target role. Define the role's permissions in AWS IAM
+so each application owns its own policy.
+
+```sh
+sudo /opt/hallpass/bin/hallpass aws add agent-diagnostics \
+  --role-arn arn:aws:iam::123456789012:role/agent-diagnostics \
+  --region us-east-1
+```
+
+`aws add` prompts for the access key ID and secret with echo off, or reads
+either AWS `credential_process` JSON or two lines (`ACCESS_KEY_ID` then
+`SECRET_ACCESS_KEY`) from stdin. It runs a live `AssumeRole` check before
+sealing the key under the platform's backend and writing the profile to
+`/etc/hallpass/hallpass.toml`.
+
+Point `~/.aws/config` at the broker:
+
+```ini
+[profile agent-diagnostics]
+credential_process = /opt/hallpass/bin/hallpass aws cred agent-diagnostics
+region = us-east-1
+```
+
+Sessions default to 15 minutes (`--duration` accepts `15m` to `1h`). The broker
+caches each profile's session in memory, refreshes it when less than 5 minutes
+remain, and coalesces concurrent callers onto one STS request. Each fresh mint
+uses a unique `hallpass-<12 hex>` `RoleSessionName` written to the audit log so
+CloudTrail activity ties back to the process chain that asked for credentials.
+
+The long-lived IAM user key stays inside the broker, so code running as you
+cannot read or copy it. The temporary STS credentials do reach your processes
+because AWS clients sign requests themselves. Keep the assumed role's IAM
+policy narrow, such as read-only diagnostics, and keep its `MaxSessionDuration`
+short.
+
 ## Commands
 
 Run `hallpass help` for the full list. Root commands go through
@@ -573,6 +614,10 @@ Run `hallpass help` for the full list. Root commands go through
 | `logout` | root | Removes and revokes the token |
 | `ssh-key create\|remove\|show` | root | Manages the SSH key |
 | `signing-key create\|remove\|show` | root | Manages the signing key |
+| `aws add NAME --role-arn ARN [--region R] [--duration 15m]` | root | Seals an IAM user key for a named AWS STS profile after a live `AssumeRole` check |
+| `aws remove NAME` | root | Removes an AWS STS profile and deletes its sealed key |
+| `aws list` | you | Lists configured AWS STS profiles from the broker |
+| `aws cred NAME` | you | Prints short-lived STS credentials in AWS `credential_process` v1 JSON format |
 | `allow OWNER/REPO [--read]` | root | Lets agents use a repo, or `OWNER/*` |
 | `disallow OWNER/REPO` | root | Removes an allowlist entry |
 | `policy allow\|deny\|reset OP... [--repo OWNER/REPO]` | root | Changes what agents may do, everywhere or in one entry |
@@ -580,8 +625,8 @@ Run `hallpass help` for the full list. Root commands go through
 | `log --summary` | you | Counts refusals by category since startup |
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |
-| `status [--check]` | you | Reports the broker's state. `--check` also asks GitHub |
-| `doctor` | you | Checks this machine's git, gh, and signing setup against the broker |
+| `status [--check]` | you | Reports the broker's state. `--check` also asks GitHub and AWS STS |
+| `doctor` | you | Checks this machine's git, gh, signing, and AWS setup against the broker |
 | `ledger add OWNER/REPO BRANCH COMMIT` | root | Lets agents update a branch they didn't create, while it points at COMMIT |
 | `ledger list OWNER/REPO` | root | Lists the branches agents may update |
 | `skills` | you | Installs or updates the agent skills; `install` offers this |

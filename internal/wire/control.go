@@ -16,11 +16,13 @@ const MaxControlRequest = 4 << 20
 // Request is what a client sends on the control socket.
 type Request struct {
 	Version int    `json:"version"`
-	Op      string `json:"op"` // "status", "sign", or "refusals"
-	// Check asks status to confirm the credentials with GitHub.
+	Op      string `json:"op"` // "status", "sign", "refusals", or "aws-cred"
+	// Check asks status to confirm the credentials with GitHub and AWS.
 	Check bool `json:"check,omitempty"`
 	// Data is the git object to sign.
 	Data []byte `json:"data,omitempty"`
+	// Profile names the configured AWS profile for aws-cred.
+	Profile string `json:"profile,omitempty"`
 }
 
 // Response is what the broker sends back on the control socket. Error is set
@@ -30,22 +32,44 @@ type Response struct {
 	Error     string            `json:"error,omitempty"`
 	Status    *Status           `json:"status,omitempty"`
 	Signature string            `json:"signature,omitempty"`
+	AWSCred   *AWSCred          `json:"aws_cred,omitempty"`
+}
+
+// AWSCred is a short-lived STS session returned for AWS credential_process.
+type AWSCred struct {
+	AccessKeyID     string    `json:"access_key_id"`
+	SecretAccessKey string    `json:"secret_access_key"`
+	SessionToken    string    `json:"session_token"`
+	Expiration      time.Time `json:"expiration"`
+	RoleSessionName string    `json:"role_session_name,omitempty"`
 }
 
 // Status describes the running broker.
 type Status struct {
-	Token   *CredStatus `json:"token,omitempty"`
-	SSH     *CredStatus `json:"ssh,omitempty"`
-	Signing *CredStatus `json:"signing,omitempty"`
-	Repos   []string    `json:"repos,omitempty"`
+	Token   *CredStatus        `json:"token,omitempty"`
+	SSH     *CredStatus        `json:"ssh,omitempty"`
+	Signing *CredStatus        `json:"signing,omitempty"`
+	AWS     []AWSProfileStatus `json:"aws,omitempty"`
+	Repos   []string           `json:"repos,omitempty"`
 	// Policy lists the global changes to the default operations.
 	Policy string `json:"policy,omitempty"`
-	// Checked is set when the request asked for a live check against GitHub.
+	// Checked is set when the request asked for a live check against GitHub and AWS.
 	Checked bool `json:"checked,omitempty"`
 	// Version is the running broker's build, and Binary the SHA-256 of
 	// its executable, so a client can tell it's running an old install.
 	Version string `json:"version,omitempty"`
 	Binary  string `json:"binary,omitempty"`
+}
+
+// AWSProfileStatus describes one brokered AWS profile.
+type AWSProfileStatus struct {
+	Name       string `json:"name"`
+	RoleARN    string `json:"role_arn"`
+	Region     string `json:"region"`
+	Duration   string `json:"duration"`
+	Problem    string `json:"problem,omitempty"`
+	AssumedARN string `json:"assumed_arn,omitempty"`
+	CheckError string `json:"check_error,omitempty"`
 }
 
 // CredStatus describes one credential.
