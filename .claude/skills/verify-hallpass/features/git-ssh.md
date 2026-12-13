@@ -56,7 +56,7 @@ in order, as one journey in `$S/work`:
   `GET /api/repos/acme/widgets` with `token-ok`, and `git-upload-pack
   'acme/widgets.git'` with `key-ok`.
 - `git-push-new`: pushes `agent/fix` as a new branch, `broker.log` records
-  `refs=[refs/heads/agent/fix]`, and the fake gains the branch.
+  `"refs":["refs/heads/agent/fix"]`, and the fake gains the branch.
 - `git-push-own`: amends and force-pushes `agent/fix`.
 - `git-push-after-restart`: `$S/state/branches.jsonl` records `agent/fix`,
   the broker restarts, and another amend and force-push of `agent/fix`
@@ -76,22 +76,22 @@ in order, as one journey in `$S/work`:
   token, GitHub answered 401 Unauthorized. acme/secret isn't in hallpass's
   allowlist`. The fake sees `GET /acme/secret.git/info/refs` with auth
   `none` and status 401, and no SSH for it. `broker.log` has
-  `anonymous=true`.
+  `"anonymous":true`.
 - `git-anonymous-private`: a clone of `acme/private` is refused with the
   same 401, no `README` reaches the clone, and the fake sees neither SSH
   for `acme/private.git` nor a POST to its `git-upload-pack`.
 - `git-anonymous-clone`: `octo/public` clones, and its `README` says
   `public`. The fake sees `GET /octo/public.git/info/refs` and `POST
   /octo/public.git/git-upload-pack` with auth `none`, no SSH for the repo,
-  and no `wrong` auth. `broker.log` has `repo=octo/public op=upload-pack
-  anonymous=true exit=0`. A fetch in the clone works, a `--depth 1` clone
+  and no `wrong` auth. `broker.log` has `"repo":"octo/public"`,
+  `"op":"upload-pack"`, `"anonymous":true`, and `"exit":0`. A fetch in the clone works, a `--depth 1` clone
   has one commit, and a `--filter=blob:none` clone checks out `second`,
   which needs the lazy fetch of its blob to go through too.
 - `git-anonymous-push`: a push from that clone is refused with `octo/public
   isn't in hallpass's allowlist`, and the fake sees no `receive-pack`.
 - `git-anonymous-renamed`: `ls-remote` on `octo/old` lists `main`, the fake
-  sees the POST under `octo/public`, and `broker.log` has `anonymous=true
-  now=octo/public`.
+  sees the POST under `octo/public`, and `broker.log` has `"anonymous":true`
+  and `"now":"octo/public"`.
 - `git-anonymous-other-host`: `octo/away` is refused with `GitHub
   redirected somewhere hallpass doesn't follow`, and the fake never sees
   the redirect's target, `/away-target`.

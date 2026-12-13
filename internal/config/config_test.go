@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -313,6 +314,19 @@ func TestSnapshotIsolationAndParity(t *testing.T) {
 		if got, want := snap.Anonymous(&repo), c.Anonymous(&repo); got != want {
 			t.Errorf("%s: Snapshot.Anonymous = %v, want %v", name, got, want)
 		}
+		gotReads := snap.Grants().Reads(repo)
+		wantReads := c.Grants().Reads(repo)
+		if len(gotReads) != len(wantReads) {
+			t.Fatalf("%s: Snapshot.Grants().Reads len = %d, want %d", name, len(gotReads), len(wantReads))
+		}
+		for i := range gotReads {
+			if gotReads[i].From != wantReads[i].From || !slices.Equal(gotReads[i].Allow, wantReads[i].Allow) || !slices.Equal(gotReads[i].Deny, wantReads[i].Deny) {
+				t.Errorf("%s: Reads[%d] = %+v, want %+v", name, i, gotReads[i], wantReads[i])
+			}
+		}
+	}
+	if !maps.Equal(snap.Grants().Fields, c.Grants().Fields) {
+		t.Errorf("Snapshot.Grants().Fields = %v, want %v", snap.Grants().Fields, c.Grants().Fields)
 	}
 	if snap.Anonymous(nil) != c.Anonymous(nil) {
 		t.Errorf("global Anonymous mismatch")

@@ -174,6 +174,19 @@ func TestQuietView(t *testing.T) {
 				logLine(0, "INFO", "allowed", conn(1, "exit", 1)...),
 			},
 			[]string{"push refs/heads/a -> exit 1"}},
+		{"a push with refs_more folds forwarded and allowed without false unanswered warning",
+			[]string{
+				logLine(0, "INFO", "forwarded", conn(1, "sent", []string{"refs/heads/a:" + strings.Repeat("0", 40) + ".." + strings.Repeat("1", 40)}, "sent_more", 79)...),
+				logLine(1, "INFO", "pushed", conn(1, "refs", []string{"refs/heads/a", "refs/heads/b"}, "refs_more", 78)...),
+				logLine(1, "INFO", "allowed", conn(1, "exit", 0)...),
+			},
+			[]string{"pushed   ssh  acme/widgets  push refs/heads/a refs/heads/b and 78 more -> exit 0"}},
+		{"a rejection with empty list and rejected_more still shows the omitted count",
+			[]string{
+				logLine(0, "WARN", "rejected", conn(1, "refs", []string{}, "rejected", []Refusal{}, "rejected_more", 2)...),
+				logLine(0, "INFO", "allowed", conn(1, "exit", 0)...),
+			},
+			[]string{"rejected  ssh  acme/widgets  push, GitHub rejected 2 more -> exit 0"}},
 		{"a push GitHub rejected part of shows both, and the rest it left out",
 			[]string{
 				logLine(0, "WARN", "pushed", conn(1, "refs", []string{"refs/heads/a"}, "rejected", []Refusal{{Ref: "refs/heads/b", Reason: "no"}, {Ref: "refs/heads/c", Reason: "a: b; c"}}, "rejected_more", 4)...),

@@ -132,15 +132,15 @@ func (v View) line(e entry) string {
 				t.add(plain, " "+refs)
 			}
 			t.add(red, " rejected="+r.Get("rejected"))
-		case refs == "" && len(rejected) == 0:
+		case refs == "" && len(rejected) == 0 && more == 0:
 			t.add(red, ", GitHub accepted none of the refs")
 		case refs != "":
 			t.add(plain, " "+refs)
-			if more := r.Get("refs_more"); more != "" {
-				t.add(plain, " and "+more+" more")
+			if refsMore := r.Get("refs_more"); refsMore != "" {
+				t.add(plain, " and "+refsMore+" more")
 			}
 		}
-		if len(rejected) > 0 {
+		if len(rejected) > 0 || (ok && more > 0) {
 			if refs != "" {
 				t.add(plain, ";")
 			} else {
@@ -154,7 +154,11 @@ func (v View) line(e entry) string {
 				t.add(red, f.Ref+": "+f.Reason)
 			}
 			if more > 0 {
-				t.add(red, "; and "+strconv.Itoa(more)+" more")
+				if len(rejected) > 0 {
+					t.add(red, "; and "+strconv.Itoa(more)+" more")
+				} else {
+					t.add(red, strconv.Itoa(more)+" more")
+				}
 			}
 		}
 		if e.result != nil {
@@ -377,7 +381,7 @@ func routine(r Record) bool {
 func endsPush(e entry, r Record) bool {
 	return isPush(e.Record) && e.result == nil && e.count == 1 &&
 		r.Msg == "allowed" && r.Get("op") == "receive-pack" && r.Get("exit") != "" &&
-		slices.Equal(without(e.Attrs, "refs", "rejected", "rejected_more"), without(r.Attrs, "exit"))
+		slices.Equal(without(e.Attrs, "refs", "refs_more", "rejected", "rejected_more"), without(r.Attrs, "exit"))
 }
 
 // answers reports whether r says what came of a push the broker forwarded:
@@ -390,7 +394,7 @@ func answers(r Record) bool {
 // broker logs both from one connection's logger, so the attrs match but
 // for what each line adds.
 func sentBy(e entry, r Record) bool {
-	return slices.Equal(without(e.Attrs, "sent", "sent_more"), without(r.Attrs, "refs", "rejected", "rejected_more", "reason"))
+	return slices.Equal(without(e.Attrs, "sent", "sent_more"), without(r.Attrs, "refs", "refs_more", "rejected", "rejected_more", "reason"))
 }
 
 // isPush reports whether r is GitHub's answer to a push the broker

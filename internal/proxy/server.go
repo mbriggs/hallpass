@@ -104,10 +104,13 @@ func (s *Server) hasToken() bool {
 	return len(s.token) > 0
 }
 
-func (s *Server) authHeader() string {
+func (s *Server) authHeader() (string, bool) {
 	s.tokenMu.RLock()
 	defer s.tokenMu.RUnlock()
-	return "token " + string(s.token)
+	if len(s.token) == 0 {
+		return "", false
+	}
+	return "token " + string(s.token), true
 }
 
 type ctxKey struct{}

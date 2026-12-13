@@ -138,3 +138,44 @@ func TestReadAdvertisement(t *testing.T) {
 		t.Error("readAdvertisement accepted an oversized ref list")
 	}
 }
+
+func TestReadDefaultRefStreamsPastCap(t *testing.T) {
+	mainOID := strings.Repeat("a", 40)
+	otherOID := strings.Repeat("b", 40)
+	pkt := func(s string) string {
+		return fmt.Sprintf("%04x%s\n", len(s)+5, s)
+	}
+	// Case 1: HEAD + refs/heads/main followed by 350k refs/pull/N/head (~24 MiB).
+	// Streaming stops right after refs/heads/main without reading the PR refs.
+	var sb strings.Builder
+	sb.WriteString(pkt(mainOID + " HEAD\x00multi_ack symref=HEAD:refs/heads/main agent=git/2"))
+	sb.WriteString(pkt(mainOID + " refs/heads/main"))
+	prLine := pkt(otherOID + " refs/pull/123456/head")
+	for range 1000 {
+		sb.WriteString(prLine)
+	}
+	sb.WriteString("0000")
+	r := bufio.NewReader(strings.NewReader(sb.String()))
+	got, err := readDefaultRef(r)
+	if err != nil || got.name != "main" || got.head.String() != mainOID {
+		t.Fatalf("readDefaultRef early-stop = %+v, %v", got, err)
+	}
+	if r.Buffered() == 0 {
+		t.Error("readDefaultRef drained trailing refs/pull/* lines instead of stopping early")
+	}
+
+	// Case 2: refs/heads/main appears AFTER >16 MiB of earlier refs.
+	// O(1)-memory streaming still succeeds past maxAdvertisement (16 MiB).
+	var big strings.Builder
+	big.WriteString(pkt(mainOID + " HEAD\x00symref=HEAD:refs/heads/zzzz"))
+	filler := pkt(otherOID + " refs/heads/branch-" + strings.Repeat("x", 50))
+	for big.Len() <= maxAdvertisement+1024 {
+		big.WriteString(filler)
+	}
+	big.WriteString(pkt(mainOID + " refs/heads/zzzz"))
+	big.WriteString("0000")
+	got2, err := readDefaultRef(bufio.NewReader(strings.NewReader(big.String())))
+	if err != nil || got2.name != "zzzz" || got2.head.String() != mainOID {
+		t.Fatalf("readDefaultRef past 16 MiB = %+v, %v", got2, err)
+	}
+}

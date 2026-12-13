@@ -494,17 +494,7 @@ func checkGrants(layer string, allow, deny []Grant, global bool) error {
 
 // Grants is the config's field: and read: grants, for the classifiers.
 func (c *Config) Grants() *apipolicy.Grants {
-	g := &apipolicy.Grants{Fields: map[string]bool{}}
-	for _, x := range c.Allow {
-		if f, ok := x.Field(); ok {
-			g.Fields[f] = true
-		}
-	}
-	for _, x := range c.Deny {
-		if f, ok := x.Field(); ok {
-			g.Fields[f] = false
-		}
-	}
+	g := &apipolicy.Grants{Fields: compileFields(c.Allow, c.Deny)}
 	g.Reads = func(repo gitref.Repo) []apipolicy.ReadLayer {
 		layers := []apipolicy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
 		wild, exact := c.entries(repo)
@@ -516,6 +506,21 @@ func (c *Config) Grants() *apipolicy.Grants {
 		return layers
 	}
 	return g
+}
+
+func compileFields(allow, deny []Grant) map[string]bool {
+	fields := map[string]bool{}
+	for _, x := range allow {
+		if f, ok := x.Field(); ok {
+			fields[f] = true
+		}
+	}
+	for _, x := range deny {
+		if f, ok := x.Field(); ok {
+			fields[f] = false
+		}
+	}
+	return fields
 }
 
 func readLayer(from string, allow, deny []Grant) apipolicy.ReadLayer {

@@ -436,7 +436,7 @@ func (s *Server) handle(conn net.Conn) {
 	}
 
 	if write {
-		switch s.relayPush(client, upConn, lim.Idle, repo, rule, in, stdin, stdout, o, log, p.Procs, lim.CheckWait) {
+		switch s.relayPush(client, upConn, repo, rule, in, stdin, stdout, o, log, p.Procs) {
 		case pushRefused:
 			_ = o.frame(wire.FrameExit, []byte{0})
 			return
@@ -511,7 +511,7 @@ type defaultRef struct {
 // itself (git exits 0 from receive-pack and reports ng lines), pushFailed on a
 // transport or malformed-protocol error (non-zero exit), and pushForwarded when
 // the push went to GitHub.
-func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Duration, repo gitref.Repo, rule config.Rule, in *bufio.Reader, stdin io.WriteCloser, stdout io.Reader, o *out, log *slog.Logger, procs string, checkWait time.Duration) pushOutcome {
+func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Repo, rule config.Rule, in *bufio.Reader, stdin io.WriteCloser, stdout io.Reader, o *out, log *slog.Logger, procs string) pushOutcome {
 	// failed answers git when the push can't go on for a reason that isn't
 	// a refusal: GitHub or the network failed it.
 	failed := func(msg string) pushOutcome {
@@ -557,16 +557,19 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Durat
 	shared := make(map[string]bool)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	share := func(u gitpolicy.RefUpdate) bool {
-		if rule.Ops.Has(op.PushAny) || (rule.Ops.Has(op.PushMine) && s.ownPR != nil && s.ownPR(ctx, repo, u.Branch(), u.Old.String())) {
-			shared[u.Ref] = true
-			return true
+	check := func(def string, allowNewShares bool) map[string]string {
+		shareFn := func(u gitpolicy.RefUpdate) bool { return shared[u.Ref] }
+		if allowNewShares {
+			shareFn = func(u gitpolicy.RefUpdate) bool {
+				if rule.Ops.Has(op.PushAny) || (rule.Ops.Has(op.PushMine) && s.ownPR != nil && s.ownPR(ctx, repo, u.Branch(), u.Old.String())) {
+					shared[u.Ref] = true
+					return true
+				}
+				return false
+			}
 		}
-		return false
-	}
-	check := func(def string) map[string]string {
 		return gitpolicy.CheckPush(push, gitpolicy.Branches{
-			Share:     share,
+			Share:     shareFn,
 			Default:   def,
 			Ops:       rule.Ops,
 			Protected: s.cfg.ProtectedBranches(),
@@ -574,7 +577,7 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Durat
 			Repo:      repo,
 		})
 	}
-	refused := check(def.ref.name)
+	refused := check(def.ref.name, true)
 	for ref, why := range stale(push, adv) {
 		if _, ok := refused[ref]; !ok {
 			refused[ref] = why
@@ -614,12 +617,17 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Durat
 		upConn.setIdle(0)
 		var err error
 		if pack, err = s.spool.take(in); err != nil {
-			upConn.setIdle(idle)
-			return refuse(all(push, err.Error()))
+			upConn.setIdle(s.limits.Idle)
+			if errors.Is(err, errPackLarge) || errors.Is(err, errSpoolFull) || errors.Is(err, errNoSpool) {
+				return refuse(all(push, err.Error()))
+			}
+			// Client read error (e.g. idle timeout or disconnect): do not drain
+			// in again through refuse, which would re-arm idleConn.
+			return failed("couldn't read this push: " + err.Error())
 		}
 		defer pack.release()
-		refused, newDef, err := s.checkAndConfirmPack(pack, push, adv, def.ref, rule, shared, check, &share, client, upConn, idle, repo, checkWait)
-		upConn.setIdle(idle)
+		refused, newDef, err := s.checkAndConfirmPack(pack, push, adv, def.ref, rule, shared, check, client, upConn, repo)
+		upConn.setIdle(s.limits.Idle)
 		if err != nil {
 			return refuse(all(push, err.Error()))
 		}
@@ -628,7 +636,7 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Durat
 		}
 		def.ref = newDef
 		if err := pack.rewind(); err != nil {
-			return refuse(all(push, "hallpass couldn't read this push back from disk: "+err.Error()))
+			return failed("hallpass couldn't read this push back from disk: " + err.Error())
 		}
 	}
 
@@ -691,8 +699,8 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, idle time.Durat
 // checkAndConfirmPack reads a spooled pack, verifies fast-forward ancestry and
 // workflows/protected paths, then re-checks the default branch while holding
 // the parsed pack so that if the default branch or its head moved while the
-// pack streamed, both CheckPush and WorkflowChanges are re-verified against
-// the current default baseline.
+// pack streamed or during a workflow fetch, both CheckPush and WorkflowChanges
+// are re-verified against the current default baseline.
 func (s *Server) checkAndConfirmPack(
 	pack io.Reader,
 	push gitpolicy.Push,
@@ -700,15 +708,12 @@ func (s *Server) checkAndConfirmPack(
 	def defaultRef,
 	rule config.Rule,
 	shared map[string]bool,
-	check func(string) map[string]string,
-	share *func(gitpolicy.RefUpdate) bool,
+	check func(string, bool) map[string]string,
 	client *ssh.Client,
 	upConn *idleConn,
-	idle time.Duration,
 	repo gitref.Repo,
-	wait time.Duration,
 ) (map[string]string, defaultRef, error) {
-	t := time.NewTimer(wait)
+	t := time.NewTimer(s.limits.CheckWait)
 	defer t.Stop()
 	select {
 	case s.checks <- struct{}{}:
@@ -728,7 +733,7 @@ func (s *Server) checkAndConfirmPack(
 		}
 	}
 	// Restore the upstream idle deadline before issuing SSH requests to GitHub.
-	upConn.setIdle(idle)
+	upConn.setIdle(s.limits.Idle)
 	fetch := func(commits []gitref.OID) (map[gitref.OID]gitpolicy.Object, error) {
 		return fetchTrees(client, repo, commits)
 	}
@@ -744,20 +749,26 @@ func (s *Server) checkAndConfirmPack(
 		return refused, def, nil
 	}
 	// The client decides how long its pack takes, and the default branch
-	// (or its head) can change meanwhile. Ask again and re-verify both
-	// branch rules and workflow baselines against the fresh default.
-	cur, err := s.defaultBranch(client, repo)
-	if err != nil {
-		return nil, def, errors.New("hallpass couldn't check the default branch: " + err.Error())
-	}
-	if cur.name != def.name {
-		// Only previously inspected exceptions may survive a change of default.
-		*share = func(u gitpolicy.RefUpdate) bool { return shared[u.Ref] }
-		if refused := check(cur.name); len(refused) > 0 {
-			return refused, cur, nil
+	// (or its head) can change meanwhile or during a re-check's blobless fetch.
+	// Confirm until the default branch and head are stable, up to a small bound.
+	const maxDefaultRechecks = 3
+	for range maxDefaultRechecks {
+		cur, err := s.defaultBranch(client, repo)
+		if err != nil {
+			return nil, def, errors.New("hallpass couldn't check the default branch: " + err.Error())
 		}
-	}
-	if cur.name != def.name || cur.head != checkedHead {
+		nameChanged := cur.name != def.name
+		headChanged := cur.head != checkedHead
+		if !nameChanged && !headChanged {
+			return nil, cur, nil
+		}
+		if nameChanged {
+			// Only previously inspected exceptions may survive a change of default.
+			if refused := check(cur.name, false); len(refused) > 0 {
+				return refused, cur, nil
+			}
+		}
+		def = cur
 		refused, err := gitpolicy.WorkflowChanges(p, push.Updates, cur.head, rule.Paths, fetch)
 		if err != nil {
 			return nil, cur, errors.New("hallpass couldn't check this push for workflow changes: " + err.Error())
@@ -765,8 +776,9 @@ func (s *Server) checkAndConfirmPack(
 		if len(refused) > 0 {
 			return refused, cur, nil
 		}
+		checkedHead = cur.head
 	}
-	return nil, cur, nil
+	return nil, def, errors.New("the default branch kept changing while hallpass checked this push; try again")
 }
 
 func all(p gitpolicy.Push, reason string) map[string]string {
@@ -811,19 +823,30 @@ func refOID(adv []byte, ref string) gitref.OID {
 		if err != nil || kind == flush {
 			return gitref.ZeroOID
 		}
-		line, _, _ = bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
-		oidBytes, name, ok := bytes.Cut(line, []byte(" "))
-		if ok && string(name) == ref {
-			if parsed, err := gitref.ParseOIDBytes(oidBytes); err == nil {
-				return parsed
-			}
+		if oid, ok := matchRefLine(line, ref); ok {
+			return oid
 		}
 	}
 }
 
-// maxAdvertisement bounds the total ref list read from receive-pack or
-// upload-pack so a hostile or broken upstream cannot exhaust memory.
+func matchRefLine(line []byte, ref string) (gitref.OID, bool) {
+	line, _, _ = bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
+	oidBytes, name, ok := bytes.Cut(line, []byte(" "))
+	if ok && string(name) == ref {
+		if parsed, err := gitref.ParseOIDBytes(oidBytes); err == nil {
+			return parsed, true
+		}
+	}
+	return gitref.ZeroOID, false
+}
+
+// maxAdvertisement bounds the total receive-pack ref list buffered in memory
+// so a hostile or broken upstream cannot exhaust memory.
 const maxAdvertisement = 16 << 20
+
+// maxDefaultStream bounds total bytes streamed while scanning upload-pack's
+// advertisement for HEAD and its target ref in O(1) memory.
+const maxDefaultStream = 256 << 20
 
 // readAdvertisement reads receive-pack's ref list, up to its flush packet.
 func readAdvertisement(r *bufio.Reader) ([]byte, error) {
@@ -871,43 +894,93 @@ func (s *Server) defaultBranch(client *ssh.Client, repo gitref.Repo) (defaultRef
 	if err := sess.Start(fmt.Sprintf("git-upload-pack '%s/%s.git'", repo.Owner, repo.Name)); err != nil {
 		return defaultRef{}, err
 	}
-	adv, err := readAdvertisement(bufio.NewReader(stdout))
+	ref, err := readDefaultRef(bufio.NewReader(stdout))
 	_, _ = stdin.Write([]byte("0000"))
 	stdin.Close()
 	if err != nil {
 		return defaultRef{}, err
 	}
-	name, err := headBranch(adv)
-	if err != nil {
-		return defaultRef{}, err
+	return ref, nil
+}
+
+// readDefaultRef streams upload-pack's ref advertisement one pkt-line at a
+// time in O(1) memory, returning HEAD's target branch and commit OID. It stops
+// as soon as both are found so repos with huge refs/pull/* lists do not need
+// to be buffered or scanned past refs/heads/. A list with no HEAD is an empty
+// repo only when it lists no refs either.
+func readDefaultRef(r *bufio.Reader) (defaultRef, error) {
+	var (
+		name     string
+		haveName bool
+		head     gitref.OID
+		sawRef   bool
+		total    int64
+		lineBuf  []byte
+	)
+	for {
+		var hdr [4]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return defaultRef{}, err
+		}
+		n, err := parsePktLen(hdr)
+		if err != nil {
+			return defaultRef{}, err
+		}
+		if n == 0 {
+			break
+		}
+		if n < 4 || n > 65520 {
+			return defaultRef{}, errors.New("malformed pkt-line")
+		}
+		total += int64(n)
+		if total > maxDefaultStream {
+			return defaultRef{}, errors.New("ref list is too large")
+		}
+		payloadLen := n - 4
+		if cap(lineBuf) < payloadLen {
+			lineBuf = make([]byte, payloadLen)
+		} else {
+			lineBuf = lineBuf[:payloadLen]
+		}
+		if _, err := io.ReadFull(r, lineBuf); err != nil {
+			return defaultRef{}, err
+		}
+		if !haveName {
+			if _, after, ok := bytes.Cut(lineBuf, []byte("symref=HEAD:refs/heads/")); ok {
+				end := bytes.IndexAny(after, " \n\x00")
+				if end < 0 {
+					end = len(after)
+				}
+				if end == 0 {
+					return defaultRef{}, errors.New("GitHub's ref list names an empty default branch")
+				}
+				name = string(after[:end])
+				haveName = true
+			}
+		}
+		if bytes.Contains(lineBuf, []byte(" refs/")) {
+			sawRef = true
+		}
+		if haveName && head.IsZero() {
+			if oid, ok := matchRefLine(lineBuf, "refs/heads/"+name); ok {
+				head = oid
+				return defaultRef{name: name, head: head}, nil
+			}
+		}
 	}
-	var head gitref.OID
-	if name != "" {
-		head = refOID(adv, "refs/heads/"+name)
+	if !haveName {
+		if sawRef {
+			return defaultRef{}, errors.New("GitHub's ref list has branches but no default branch")
+		}
+		return defaultRef{}, nil
 	}
 	return defaultRef{name: name, head: head}, nil
 }
 
-// headBranch reads the default branch from an upload-pack ref list. A list
-// with no HEAD is an empty repo only when it lists no refs either. Anything
-// else, like a dangling HEAD, is an error, because "" lets the first push
-// through as the new default.
+// headBranch reads the default branch from an upload-pack ref list.
 func headBranch(adv []byte) (string, error) {
-	_, after, ok := bytes.Cut(adv, []byte("symref=HEAD:refs/heads/"))
-	if ok {
-		end := bytes.IndexAny(after, " \n\x00")
-		if end < 0 {
-			end = len(after)
-		}
-		if end == 0 {
-			return "", errors.New("GitHub's ref list names an empty default branch")
-		}
-		return string(after[:end]), nil
-	}
-	if bytes.Contains(adv, []byte(" refs/")) {
-		return "", errors.New("GitHub's ref list has branches but no default branch")
-	}
-	return "", nil
+	ref, err := readDefaultRef(bufio.NewReader(bytes.NewReader(adv)))
+	return ref.name, err
 }
 
 // Check confirms GitHub accepts the key, and says which address it reached.
