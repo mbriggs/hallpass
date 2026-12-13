@@ -76,6 +76,7 @@ linters:
             - "**/internal/gitref/**"
             - "**/internal/wire/**"
             - "**/internal/audit/**"
+            - "**/internal/awssts/**"
             - "**/internal/github/**"
             - "**/internal/keys/**"
             - "**/internal/peer/**"
@@ -101,6 +102,8 @@ linters:
               desc: apipolicy sits below client
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: apipolicy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: apipolicy performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: apipolicy performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/system
@@ -123,6 +126,8 @@ linters:
               desc: gitpolicy sits below client
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: gitpolicy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: gitpolicy performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: gitpolicy performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/system
@@ -144,6 +149,8 @@ linters:
             - pkg: github.com/mbriggs/hallpass/internal/gitpolicy
               desc: client depends only on internal/wire
             - pkg: github.com/mbriggs/hallpass/internal/keys
+              desc: client depends only on internal/wire
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
               desc: client depends only on internal/wire
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: client depends only on internal/wire
@@ -167,6 +174,8 @@ linters:
               desc: config does not depend on gitpolicy
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: config does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: config performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: config performs no network I/O
             - pkg: github.com/mbriggs/hallpass/internal/broker
@@ -195,6 +204,8 @@ linters:
               desc: system depends only on config
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: system depends only on config
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: system depends only on config
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: system depends only on config
             - pkg: github.com/mbriggs/hallpass/internal/client
@@ -211,6 +222,8 @@ linters:
               desc: proxy enforces GitHub API policy, not git policy
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: proxy does not touch key storage
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: proxy does not handle AWS STS credentials
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: proxy does not import OAuth token exchange client
             - pkg: github.com/mbriggs/hallpass/internal/system
@@ -229,6 +242,8 @@ linters:
               desc: sshgate enforces git policy, not GitHub API policy
             - pkg: github.com/mbriggs/hallpass/internal/keys
               desc: sshgate receives crypto.Signer instead of reading key storage
+            - pkg: github.com/mbriggs/hallpass/internal/awssts
+              desc: sshgate does not handle AWS STS credentials
             - pkg: github.com/mbriggs/hallpass/internal/github
               desc: sshgate does not import OAuth token exchange client
             - pkg: github.com/mbriggs/hallpass/internal/system

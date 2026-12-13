@@ -43,16 +43,20 @@ optional; set up the ones you want:
   sudo hallpass install-pat            or paste a classic PAT with only the repo scope
   sudo hallpass ssh-key create         make the SSH key, for git
   sudo hallpass signing-key create     make the signing key, for signed commits
+  sudo hallpass aws add NAME --role-arn ARN [--region us-east-1] [--duration 15m]
+                                       seal an IAM user key for short-lived STS sessions
   sudo hallpass allow OWNER/REPO       let agents use a repo; OWNER/* for all of an owner's
-  hallpass status --check              confirm the broker's credentials with GitHub
-  hallpass doctor                      check this machine's git, gh, and signing setup
+  hallpass status --check              confirm the broker's credentials with GitHub and AWS
+  hallpass doctor                      check this machine's git, gh, signing, and AWS setup
   hallpass skills                      install or update the agent skills; install offers this
 
-Daily use. git calls these for you:
+Daily use. git and AWS SDKs call these for you:
   hallpass gh ARGS...                  run gh through the broker
   hallpass gh-shim [--remove] [DIR]    write DIR/gh, a script that runs hallpass gh,
                                        for tools that run gh by name; DIR defaults
                                        to ~/.local/bin
+  hallpass aws cred NAME               print short-lived AWS credential_process JSON
+  hallpass aws list                    list configured AWS profiles
   git personal ARGS...                 run git with your own credentials instead
 
 Maintenance, as root:
@@ -67,7 +71,7 @@ Maintenance, as root:
                                        what agents asked for and what was refused,
                                        routine status checks hidden; --all shows them.
                                        --summary counts refusals by repo and reason
-  ssh-key remove | signing-key remove | logout
+  ssh-key remove | signing-key remove | aws remove NAME | logout
   uninstall [--purge]
   serve                                the broker itself; systemd or launchd runs it
 `
@@ -105,6 +109,8 @@ func main() {
 		err = keyCommand("ssh", args)
 	case "signing-key":
 		err = keyCommand("signing", args)
+	case "aws":
+		err = awsCmd(args)
 	case "allow":
 		err = allow(args)
 	case "disallow":
@@ -281,7 +287,7 @@ func serve(args []string) error {
 	go func() { errs <- gate.Serve(sshLn) }()
 	go func() { errs <- px.ServeGH(ghLn) }()
 	go func() { errs <- ctl.Serve(ctlLn) }()
-	log.Info("serving", "token", hasToken, "ssh", creds.SSH != nil, "signing", creds.Signing != nil, "repos", len(cfg.Repos))
+	log.Info("serving", "token", hasToken, "ssh", creds.SSH != nil, "signing", creds.Signing != nil, "aws", len(cfg.AWS), "repos", len(cfg.Repos))
 	var firstErr error
 	for range 3 {
 		if err := <-errs; err != nil && firstErr == nil {
@@ -320,7 +326,7 @@ func install(args []string) error {
 			fmt.Fprintln(os.Stderr, "hallpass: skills:", err)
 		}
 	}
-	if cfg.Token == nil && cfg.SSH == nil && cfg.Signing == nil {
+	if cfg.Token == nil && cfg.SSH == nil && cfg.Signing == nil && len(cfg.AWS) == 0 {
 		fmt.Fprintf(os.Stderr, "Next, set up the credentials you want. See: %s help\n", system.Binary)
 	}
 	return nil
@@ -342,6 +348,9 @@ func uninstall(args []string) error {
 	}
 	if *purge && cfg != nil && (cfg.SSH != nil || cfg.Signing != nil) {
 		fmt.Fprintln(os.Stderr, "Delete hallpass's keys from https://github.com/settings/keys too.")
+	}
+	if *purge && cfg != nil && len(cfg.AWS) > 0 {
+		fmt.Fprintln(os.Stderr, "Delete or rotate hallpass's AWS IAM user access keys in AWS too.")
 	}
 	return nil
 }
@@ -403,6 +412,28 @@ func status(args []string) error {
 		return c.Public
 	})
 	line("signing", st.Signing, func(c *wire.CredStatus) string { return c.Public })
+	if len(st.AWS) == 0 {
+		fmt.Printf("aws:      none\n")
+	} else {
+		for i, a := range st.AWS {
+			label := "aws:"
+			if i > 0 {
+				label = ""
+			}
+			switch {
+			case a.Problem != "":
+				fmt.Printf("%-9s %s BROKEN: %s\n", label, a.Name, a.Problem)
+				failed = append(failed, "aws:"+a.Name)
+			case a.CheckError != "":
+				fmt.Printf("%-9s %s (%s, %s, %s)\n          check FAILED: %s\n", label, a.Name, a.RoleARN, a.Region, a.Duration, a.CheckError)
+				failed = append(failed, "aws:"+a.Name)
+			case a.AssumedARN != "":
+				fmt.Printf("%-9s %s (%s, %s, %s)\n          AWS accepts it as %s\n", label, a.Name, a.RoleARN, a.Region, a.Duration, a.AssumedARN)
+			default:
+				fmt.Printf("%-9s %s (%s, %s, %s)\n", label, a.Name, a.RoleARN, a.Region, a.Duration)
+			}
+		}
+	}
 	if len(st.Repos) == 0 {
 		fmt.Printf("repos:    none allowed yet. Add some: sudo %s allow OWNER/REPO\n", system.Binary)
 	} else {

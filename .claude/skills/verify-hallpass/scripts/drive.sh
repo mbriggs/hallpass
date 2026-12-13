@@ -3,7 +3,7 @@
 # git and gh commands by hand against it.
 #
 #   drive.sh S FEATURE...    FEATURE is rest, graphql, ssh,
-#                            push-default, signing, status, or all
+#                            push-default, signing, aws, status, or all
 #
 # Each feature runs its cases in order. Every case prints the command, its
 # output, and ok or FAIL against the expected exit and text, and checks the
@@ -30,11 +30,11 @@ case "$(type -t gh)" in file) ;; *) echo "drive.sh: gh isn't a plain binary here
 [ "$GH_CONFIG_DIR" = "$S/gh" ] || { echo "drive.sh: GH_CONFIG_DIR isn't the scratch one" >&2; exit 2; }
 
 . "$here/cases/lib.sh"
-for f in gh-rest gh-graphql git-ssh push-default signing status; do . "$here/cases/$f.sh"; done
+for f in gh-rest gh-graphql git-ssh push-default signing aws status; do . "$here/cases/$f.sh"; done
 
 FAILS=0
 rm -f "$S/.drive-fails"
-[ "$1" = all ] && set -- rest graphql ssh push-default signing status
+[ "$1" = all ] && set -- rest graphql ssh push-default signing aws status
 {
   for feature in "$@"; do
     fn="feature_${feature//-/_}"

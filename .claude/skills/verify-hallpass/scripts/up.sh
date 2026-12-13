@@ -46,7 +46,8 @@ ln -sf hallpass "$S/bin/hallpass-sign"
 # broker under test loads credentials the way the installed one does.
 # HALLPASS_VERIFY_BACKEND=file, sealed, or tpm picks another.
 [ -s "$S/keys/token" ] || { printf 'hpverify_%s' "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$S/keys/token"; chmod 600 "$S/keys/token"; }
-backend=$("$S/bin/scratchcreds" -backend "${HALLPASS_VERIFY_BACKEND:-}" "$S/keys/broker" "$S/keys/token")
+[ -s "$S/keys/aws-diagnostics" ] || { printf '{"Version":1,"AccessKeyId":"AKIAVERIFY0000000001","SecretAccessKey":"verifySecretAccessKeyDoNotLeak0000000001"}\n' > "$S/keys/aws-diagnostics"; chmod 600 "$S/keys/aws-diagnostics"; }
+backend=$("$S/bin/scratchcreds" -backend "${HALLPASS_VERIFY_BACKEND:-}" -aws-file "$S/keys/aws-diagnostics" "$S/keys/broker" "$S/keys/token")
 # The public keys: the fake accepts ssh.pub for git, and the client config
 # names signing.pub.
 cp "$S/keys/broker/ssh.pub" "$S/keys/broker/signing.pub" "$S/keys/"
@@ -96,7 +97,8 @@ fi
 rm -f "$S/fake.url" "$S/fake.ssh"
 nohup "$S/bin/fakegithub" -root "$S/gh-root" -token-file "$S/keys/token" \
   -log "$S/evidence/github-requests.jsonl" -ready "$S/fake.url" \
-  -ssh-client-key "$(cat "$S/keys/ssh.pub")" -ssh-ready "$S/fake.ssh" > "$S/fake.log" 2>&1 &
+  -ssh-client-key "$(cat "$S/keys/ssh.pub")" -ssh-ready "$S/fake.ssh" \
+  -aws-key-id AKIAVERIFY0000000001 > "$S/fake.log" 2>&1 &
 echo $! > "$S/fake.pid"
 for _ in $(seq 50); do [ -s "$S/fake.url" ] && [ -s "$S/fake.ssh" ] && break; sleep 0.1; done
 [ -s "$S/fake.url" ] && [ -s "$S/fake.ssh" ] || { echo "up.sh: fakegithub didn't start; see $S/fake.log" >&2; exit 1; }
@@ -113,6 +115,7 @@ protected_branches = ["release/*"]
 protected_paths = ["scripts/deploy.sh"]
 api_url = "$url/api"
 git_url = "$url"
+sts_url = "$url/sts"
 ssh_addr = "$ssh_addr"
 ssh_host_keys = ["$ssh_host_key"]
 
@@ -129,6 +132,13 @@ public = "$(cat "$S/keys/ssh.pub")"
 [signing]
 key = "$backend:$S/keys/broker/signing"
 public = "$(cat "$S/keys/signing.pub")"
+
+[[aws]]
+name = "diagnostics"
+role_arn = "arn:aws:iam::123456789012:role/diagnostics"
+region = "us-east-1"
+duration = "15m"
+secret = "$backend:$S/keys/broker/aws-diagnostics"
 
 [[repo]]
 match = "acme/widgets"

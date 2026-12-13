@@ -38,6 +38,7 @@ FUZZTIME ?= 30s
 FUZZ_TARGETS := gitpolicy:FuzzReadPush gitpolicy:FuzzReadPack gitpolicy:FuzzWorkflowChanges \
   gitpolicy:FuzzApplyDelta gitpolicy:FuzzReportStatus \
   apipolicy:FuzzGraphQLReprint apipolicy:FuzzCodeSearchRepo \
+  awssts:FuzzParseSourceCreds awssts:FuzzParseAssumeRoleResponse config:FuzzValidAWSProfileName \
   gitref:FuzzParseRepo audit:FuzzParse sshgate:FuzzCopyRequest sshgate:FuzzReadCapabilities
 fuzz:
 	for t in $(FUZZ_TARGETS); do \

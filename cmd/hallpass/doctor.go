@@ -74,6 +74,7 @@ func (d *checkup) run() {
 	d.overrides()
 	d.gh()
 	d.signing()
+	d.aws()
 	d.otherCredentials()
 }
 
@@ -101,8 +102,13 @@ func (d *checkup) broker() bool {
 			d.failf("hallpass status explains; set the credential up again", "the %s didn't load: %s", name, c.Problem)
 		}
 	}
+	for _, a := range d.st.AWS {
+		if a.Problem != "" {
+			d.failf("hallpass status explains; re-add it with sudo "+system.Binary+" aws add "+a.Name+" --role-arn "+a.RoleARN, "AWS profile %s didn't load: %s", a.Name, a.Problem)
+		}
+	}
 	d.plainCredentials()
-	if d.st.Token == nil && d.st.SSH == nil && d.st.Signing == nil {
+	if d.st.Token == nil && d.st.SSH == nil && d.st.Signing == nil && len(d.st.AWS) == 0 {
 		d.warnf("the broker has no credentials yet, so nothing goes through it. See %s help", system.Binary)
 	}
 	return true
@@ -128,6 +134,11 @@ func (d *checkup) plainCredentials() {
 	}{{"ssh", d.cfg.SSH}, {"signing", d.cfg.Signing}} {
 		if k.key != nil && plain(k.key.Key) {
 			d.warnf("the %s key is a plain file that secret scanners recognize. Seal it by making a new one: sudo %s %s-key remove, then %s-key create, and replace it on GitHub", k.kind, system.Binary, k.kind, k.kind)
+		}
+	}
+	for _, a := range d.cfg.AWS {
+		if plain(a.Secret) {
+			d.warnf("AWS profile %s is a plain file that secret scanners recognize. Seal it by re-adding it: sudo %s aws add %s --role-arn %s", a.Name, system.Binary, a.Name, a.RoleARN)
 		}
 	}
 }
@@ -249,6 +260,67 @@ func (d *checkup) signing() {
 		return
 	}
 	d.okf("git signs with the broker's key")
+}
+
+// aws checks that configured AWS profiles are wired to hallpass in ~/.aws/config
+// and warns if environment credentials would override profile selection.
+func (d *checkup) aws() {
+	if len(d.cfg.AWS) == 0 {
+		return
+	}
+	cfgPath := os.Getenv("AWS_CONFIG_FILE")
+	if cfgPath == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfgPath = filepath.Join(home, ".aws", "config")
+		}
+	}
+	procs := parseAWSConfigCredentialProcesses(cfgPath)
+	for _, p := range d.cfg.AWS {
+		want := system.Binary + " aws cred " + p.Name
+		got := procs[p.Name]
+		if got == want {
+			d.okf("AWS profile %s uses hallpass", p.Name)
+		} else {
+			d.warnf("AWS profile %s isn't wired in %s; set credential_process = %s", p.Name, cfgPath, want)
+		}
+	}
+	for _, v := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
+		if os.Getenv(v) != "" {
+			d.warnf("%s is set and overrides AWS profile credential_process", v)
+		}
+	}
+}
+
+func parseAWSConfigCredentialProcesses(path string) map[string]string {
+	out := map[string]string{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	section := ""
+	for line := range strings.SplitSeq(string(b), "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, ";") {
+			continue
+		}
+		if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+			header := strings.TrimSpace(s[1 : len(s)-1])
+			if name, ok := strings.CutPrefix(header, "profile "); ok {
+				section = strings.TrimSpace(name)
+			} else {
+				section = header
+			}
+			continue
+		}
+		if section == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(s, "=")
+		if ok && strings.TrimSpace(k) == "credential_process" {
+			out[section] = strings.TrimSpace(v)
+		}
+	}
+	return out
 }
 
 // otherCredentials names credentials agents could use to go around the

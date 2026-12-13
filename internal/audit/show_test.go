@@ -90,6 +90,15 @@ func TestSampleOutput(t *testing.T) {
 	}
 }
 
+func TestAWSCredAuditLine(t *testing.T) {
+	src := logLine(5, "INFO", "minted", "uid", 501, "pid", 42, "procs", "hallpass < aws < claude", "op", "aws-cred", "profile", "agent-diagnostics", "session", "hallpass-1234abcd", "cached", false)
+	got := render(t, src, utc, false)
+	want := "2026-11-10 08:00:05  minted   ctl  aws-cred agent-diagnostics session=hallpass-1234abcd cached=false  (uid 501: hallpass < aws < claude)\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // logLine builds a JSONL log line at second s with level, msg, and key/value pairs.
 func logLine(s int, level, msg string, kv ...any) string {
 	var b bytes.Buffer

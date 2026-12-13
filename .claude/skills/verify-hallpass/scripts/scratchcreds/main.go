@@ -34,9 +34,10 @@ import (
 
 func main() {
 	backend := flag.String("backend", "", "tpm, sealed, or file (default: the platform's, with file for tpm)")
+	awsFile := flag.String("aws-file", "", "optional file holding AWS source credentials JSON to seal into DIR/aws-diagnostics")
 	flag.Parse()
 	if flag.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: scratchcreds [-backend B] DIR TOKEN_FILE")
+		fmt.Fprintln(os.Stderr, "usage: scratchcreds [-backend B] [-aws-file FILE] DIR TOKEN_FILE")
 		os.Exit(2)
 	}
 	b := *backend
@@ -45,14 +46,14 @@ func main() {
 			b = "file"
 		}
 	}
-	if err := run(b, flag.Arg(0), flag.Arg(1)); err != nil {
+	if err := run(b, flag.Arg(0), flag.Arg(1), *awsFile); err != nil {
 		fmt.Fprintln(os.Stderr, "scratchcreds:", err)
 		os.Exit(1)
 	}
 	fmt.Println(b)
 }
 
-func run(backend, dir, tokenFile string) error {
+func run(backend, dir, tokenFile, awsFile string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -64,6 +65,18 @@ func run(backend, dir, tokenFile string) error {
 		}
 		if err := keys.Seal(backend, token, b); err != nil {
 			return fmt.Errorf("sealing the token: %w", err)
+		}
+	}
+	if awsFile != "" {
+		awsPath := filepath.Join(dir, "aws-diagnostics")
+		if _, err := os.Stat(awsPath); errors.Is(err, os.ErrNotExist) {
+			b, err := os.ReadFile(awsFile)
+			if err != nil {
+				return err
+			}
+			if err := keys.Seal(backend, awsPath, b); err != nil {
+				return fmt.Errorf("sealing the AWS key: %w", err)
+			}
 		}
 	}
 	for _, name := range []string{"ssh", "signing"} {

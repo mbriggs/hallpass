@@ -23,7 +23,7 @@ type View struct {
 // noise next to the process chain.
 var shown = map[string]bool{
 	"via": true, "uid": true, "pid": true, "procs": true, "repo": true, "now": true,
-	"route": true, "graphql": true, "op": true, "object": true,
+	"route": true, "graphql": true, "op": true, "object": true, "profile": true,
 	"status": true, "exit": true, "reason": true, "refs": true, "refs_more": true,
 	"rejected": true, "rejected_more": true, "sent": true, "sent_more": true,
 }
@@ -231,7 +231,7 @@ func msgStyle(r Record) style {
 		return boldRed
 	case r.Level == "ERROR" || r.Msg == "failed" || r.Msg == "rejected":
 		return red
-	case r.Msg == "pushed" || r.Msg == "signed":
+	case r.Msg == "pushed" || r.Msg == "signed" || r.Msg == "minted":
 		return green
 	}
 	return plain
@@ -253,6 +253,8 @@ func action(r Record) string {
 		return "push"
 	case r.Get("object") != "":
 		return "sign " + r.Get("object")
+	case r.Get("op") == "aws-cred" && r.Get("profile") != "":
+		return "aws-cred " + r.Get("profile")
 	}
 	return r.Get("op")
 }

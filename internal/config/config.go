@@ -79,16 +79,18 @@ type Config struct {
 	SSH     *Key   `toml:"ssh,omitempty"`
 	Signing *Key   `toml:"signing,omitempty"`
 
-	Repos []Repo `toml:"repo"`
+	Repos []Repo       `toml:"repo"`
+	AWS   []AWSProfile `toml:"aws,omitempty"`
 
-	// APIURL, GitURL, SSHAddr, and SSHHostKeys point the broker at a fake
-	// GitHub in tests. GitURL replaces https://github.com, where the broker
-	// fetches without a credential. SSHHostKeys are authorized_keys lines
-	// that replace GitHub's.
+	// APIURL, GitURL, SSHAddr, SSHHostKeys, and STSURL point the broker at
+	// fake services in tests. GitURL replaces https://github.com, where the
+	// broker fetches without a credential. SSHHostKeys are authorized_keys
+	// lines that replace GitHub's. STSURL replaces the regional AWS STS endpoint.
 	APIURL      string   `toml:"api_url,omitempty"`
 	GitURL      string   `toml:"git_url,omitempty"`
 	SSHAddr     string   `toml:"ssh_addr,omitempty"`
 	SSHHostKeys []string `toml:"ssh_host_keys,omitempty"`
+	STSURL      string   `toml:"sts_url,omitempty"`
 }
 
 // Token is the GitHub token the broker uses for HTTPS git and gh.
@@ -416,6 +418,9 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if err := validateAWSProfiles(c.AWS); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -554,7 +559,7 @@ func (c *Config) Write(path string) error {
 		return err
 	}
 	fmt.Fprintln(f, "# Written by hallpass. Holds no secrets. Edit it with hallpass allow,")
-	fmt.Fprintln(f, "# disallow, policy, login, install-pat, ssh-key, and signing-key, as root.")
+	fmt.Fprintln(f, "# disallow, policy, login, install-pat, ssh-key, signing-key, and aws, as root.")
 	if err := toml.NewEncoder(f).Encode(c); err != nil {
 		f.Close()
 		return err
