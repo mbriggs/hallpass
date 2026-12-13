@@ -48,7 +48,7 @@ func BoundAttr(_ []string, a slog.Attr) slog.Attr {
 				return slog.String(a.Key, cutJSONString(s))
 			}
 		}
-		b, err := json.Marshal(v)
+		b, err := marshalJSONNoHTML(v)
 		if err == nil {
 			if len(b) <= MaxAttr {
 				return a
@@ -66,6 +66,18 @@ func BoundAttr(_ []string, a slog.Attr) slog.Attr {
 	default:
 		return a
 	}
+}
+
+// marshalJSONNoHTML encodes v without HTML-escaping <, >, or &, matching
+// slog.JSONHandler's serialization rules.
+func marshalJSONNoHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // jsonStringBytes returns an upper bound on the bytes slog's JSONHandler writes

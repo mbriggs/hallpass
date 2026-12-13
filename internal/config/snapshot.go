@@ -116,18 +116,7 @@ func (c *Config) Snapshot() *Snapshot {
 		}
 	}
 
-	fields := map[string]bool{}
-	for _, x := range s.allow {
-		if f, ok := x.Field(); ok {
-			fields[f] = true
-		}
-	}
-	for _, x := range s.deny {
-		if f, ok := x.Field(); ok {
-			fields[f] = false
-		}
-	}
-	s.fields = fields
+	s.fields = compileFields(s.allow, s.deny)
 	return s
 }
 

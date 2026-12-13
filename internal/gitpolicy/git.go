@@ -370,7 +370,10 @@ func RefusePush(p Push, refused map[string]string) []byte {
 	if !p.SideBand() {
 		return status.Bytes()
 	}
-	const maxSideBandChunk = maxPktLine - 5 // 4-byte length + 1-byte band
+	maxSideBandChunk := 995 // side-band caps packets at 1000 bytes (4 len + 1 band + 995 payload)
+	if slices.Contains(p.Capabilities, "side-band-64k") {
+		maxSideBandChunk = maxPktLine - 5 // side-band-64k caps packets at 65520 bytes
+	}
 	var out bytes.Buffer
 	rem := status.Bytes()
 	for len(rem) > 0 {

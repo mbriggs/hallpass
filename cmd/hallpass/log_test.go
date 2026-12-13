@@ -46,6 +46,19 @@ func TestPrintLog(t *testing.T) {
 	if all := render(audit.Filter{Refused: true}, logOpts{view: utc, summary: true, all: true}); all != render(audit.Filter{Refused: true}, logOpts{view: utc, summary: true}) {
 		t.Errorf("--all changed the summary:\n%s", all)
 	}
+
+	// Mixed logs spanning a v2 upgrade report skipped pre-v2 logfmt records on stderr.
+	mixed := "time=2026-11-10T07:00:00Z level=INFO msg=allowed via=gh\n" +
+		`{"time":"2026-11-10T07:20:08Z","level":"WARN","msg":"refused","via":"gh","repo":"acme/widgets","reason":"nope"}` + "\n"
+	for _, summary := range []bool{false, true} {
+		var out, errBuf bytes.Buffer
+		if err := printLog(&out, strings.NewReader(mixed), audit.Filter{}, logOpts{view: utc, summary: summary, stderr: &errBuf}); err != nil {
+			t.Fatalf("summary=%v: %v", summary, err)
+		}
+		if !strings.Contains(errBuf.String(), "skipped 1 pre-v2 logfmt") {
+			t.Errorf("summary=%v: stderr = %q, want legacy logfmt notice", summary, errBuf.String())
+		}
+	}
 }
 
 func TestUseColor(t *testing.T) {

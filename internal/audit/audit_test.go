@@ -26,12 +26,12 @@ func fixture(t *testing.T) []Record {
 	}
 	defer f.Close()
 	var recs []Record
-	lines, err := Scan(f, Filter{}, func(r Record) { recs = append(recs, r) })
+	stats, err := Scan(f, Filter{}, func(r Record) { recs = append(recs, r) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines != len(recs) {
-		t.Fatalf("parsed %d of %d lines", len(recs), lines)
+	if stats.Lines != len(recs) || stats.Legacy != 0 {
+		t.Fatalf("parsed %d of %d lines (legacy=%d)", len(recs), stats.Lines, stats.Legacy)
 	}
 	return recs
 }
@@ -359,11 +359,12 @@ func TestCleanKeepsPrintable(t *testing.T) {
 
 func TestScanSkipsLongLines(t *testing.T) {
 	good := `{"time":"2026-11-10T07:20:08.634-05:00","level":"INFO","msg":"allowed","via":"gh"}`
-	in := good + "\n" + `{"time":"` + strings.Repeat("x", maxLine+10) + `"}` + "\n" + good
+	legacy := `time=2026-11-10T07:20:08.634-05:00 level=INFO msg=allowed via=gh`
+	in := legacy + "\n" + good + "\n" + `{"time":"` + strings.Repeat("x", maxLine+10) + `"}` + "\n" + good
 	var n int
-	lines, err := Scan(strings.NewReader(in), Filter{}, func(Record) { n++ })
-	if err != nil || lines != 3 || n != 2 {
-		t.Errorf("lines %d, records %d, err %v; want 3, 2, nil", lines, n, err)
+	stats, err := Scan(strings.NewReader(in), Filter{}, func(Record) { n++ })
+	if err != nil || stats.Lines != 4 || stats.Legacy != 1 || n != 2 {
+		t.Errorf("stats %+v, records %d, err %v; want lines=4 legacy=1 records=2", stats, n, err)
 	}
 }
 

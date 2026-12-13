@@ -23,7 +23,11 @@ func (s *Server) OwnPR(ctx context.Context, repo gitref.Repo, branch, tip string
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Authorization", s.authHeader())
+	auth, ok := s.authHeader()
+	if !ok {
+		return false
+	}
+	req.Header.Set("Authorization", auth)
 	resp, err := s.upstream.Do(req)
 	if err != nil {
 		return false

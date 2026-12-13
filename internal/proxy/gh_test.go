@@ -19,6 +19,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/apipolicy"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
 	"github.com/mbriggs/hallpass/internal/peer"
 )
@@ -191,5 +192,32 @@ func TestResolveAsksEveryTime(t *testing.T) {
 	mu.Unlock()
 	if n, err := s.resolve(t.Context(), []string{"I_1"}); err != nil || n["I_1"].Repo.String() != "evilcorp/secret" {
 		t.Fatalf("after a transfer, resolve still says %v, %v", n, err)
+	}
+}
+
+func TestClosePreventsEmptyAuthHeader(t *testing.T) {
+	called := false
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(up.Close)
+	s := mustServer(t, Options{Config: &config.Config{APIURL: up.URL, Token: &config.Token{Login: "alice"}}, Token: []byte(testToken)})
+	s.Close()
+	if hdr, ok := s.authHeader(); ok || hdr != "" {
+		t.Fatalf("authHeader after Close = (%q, %v), want (\"\", false)", hdr, ok)
+	}
+	if _, err := s.resolve(t.Context(), []string{"I_1"}); err == nil {
+		t.Error("resolve succeeded after Close")
+	}
+	if s.OwnPR(t.Context(), gitref.Repo{Owner: "acme", Name: "widgets"}, "fix", strings.Repeat("a", 40)) {
+		t.Error("OwnPR returned true after Close")
+	}
+	if resp, err := s.getRepo(t.Context(), up.URL+"/repos/acme/widgets"); err == nil {
+		resp.Body.Close()
+		t.Error("getRepo succeeded after Close")
+	}
+	if called {
+		t.Error("upstream received a request with cleared token after Close")
 	}
 }

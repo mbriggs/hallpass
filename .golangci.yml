@@ -57,6 +57,19 @@ linters:
   settings:
     depguard:
       rules:
+        pure-no-network-or-exec:
+          files:
+            - "**/internal/op/**"
+            - "**/internal/gitref/**"
+            - "**/internal/apipolicy/**"
+            - "**/internal/gitpolicy/**"
+            - "**/internal/config/**"
+            - "!**/*_test.go"
+          deny:
+            - pkg: net/http
+              desc: pure domain, policy, and config packages perform no network I/O
+            - pkg: os/exec
+              desc: pure domain, policy, and config packages do not spawn subprocesses
         layer0-leaves:
           files:
             - "**/internal/op/**"

@@ -242,7 +242,12 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	if upBody != nil {
 		up.Header.Set("Content-Type", "application/json")
 	}
-	up.Header.Set("Authorization", s.authHeader())
+	auth, hasAuth := s.authHeader()
+	if !hasAuth {
+		refuse(http.StatusServiceUnavailable, "this machine has no GitHub token. Get one: sudo /opt/hallpass/bin/hallpass login")
+		return
+	}
+	up.Header.Set("Authorization", auth)
 	resp, err := s.upstream.Do(up)
 	if err != nil {
 		refuse(http.StatusBadGateway, "couldn't reach GitHub: "+err.Error())
@@ -487,7 +492,11 @@ func (s *Server) resolve(ctx context.Context, ids []string) (map[string]apipolic
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", s.authHeader())
+	auth, ok := s.authHeader()
+	if !ok {
+		return nil, errors.New("hallpass has no GitHub token available")
+	}
+	req.Header.Set("Authorization", auth)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "hallpass")
 	resp, err := s.upstream.Do(req)
@@ -541,7 +550,11 @@ func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err 
 	if err != nil {
 		return false, false, err
 	}
-	req.Header.Set("Authorization", s.authHeader())
+	auth, hasAuth := s.authHeader()
+	if !hasAuth {
+		return false, false, errors.New("hallpass has no GitHub token available")
+	}
+	req.Header.Set("Authorization", auth)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hallpass")
 	resp, err := s.upstream.Do(req)

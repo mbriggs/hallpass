@@ -74,7 +74,7 @@ answer, gets 403 with a `hallpass: ` reason.
 - `rest-token`: `$S/gh/hosts.yml` holds only `hallpass-brokered`.
 - `rest-code-search`: `gh search code --repo acme/widgets widget` prints
   the fake's result. The fake logs the GET with `token-ok`, and
-  `broker.log` logs `repo=acme/widgets route="GET /search/code"`.
+  `broker.log` logs `"repo":"acme/widgets","route":"GET /search/code"`.
 - `rest-code-search-read-entry`: the same works for the `--read` entry
   `acme/readonly`.
 - `rest-code-search-flags`: `--language`, `--filename`, `--extension`,

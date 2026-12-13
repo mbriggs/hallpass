@@ -403,3 +403,41 @@ func TestReadPushRejectsMaxLineWithoutNewlineOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusePushSideBandNon64kCapsAt1000(t *testing.T) {
+	var updates []RefUpdate
+	refused := map[string]string{}
+	for i := range 20 {
+		ref := fmt.Sprintf("refs/heads/branch-%02d", i)
+		updates = append(updates, RefUpdate{Old: mustOID(a), New: mustOID(b), Ref: ref})
+		refused[ref] = strings.Repeat("reason ", 20)
+	}
+	wire := RefusePush(Push{
+		Updates:      updates,
+		Capabilities: []string{"report-status", "side-band"},
+	}, refused)
+	frames := 0
+	r := bufio.NewReader(bytes.NewReader(wire))
+	for {
+		line, flush, _, err := readPkt(r)
+		if err != nil {
+			t.Fatalf("readPkt: %v", err)
+		}
+		if flush {
+			break
+		}
+		if len(line)+4 > 1000 {
+			t.Fatalf("side-band (non-64k) pkt-line length %d exceeds 1000", len(line)+4)
+		}
+		if len(line) > 0 && line[0] == 1 {
+			frames++
+		}
+	}
+	if frames < 2 {
+		t.Fatalf("got %d side-band-1 frames, want >= 2", frames)
+	}
+	got := ReportStatus(wire, true)
+	if len(got.Rejected) != len(updates) {
+		t.Fatalf("ReportStatus recovered %d rejections, want %d", len(got.Rejected), len(updates))
+	}
+}

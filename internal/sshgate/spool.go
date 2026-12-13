@@ -20,6 +20,7 @@ const maxPack = 512 << 20
 var (
 	errSpoolFull = errors.New("the broker is holding too many pushes; try again")
 	errPackLarge = fmt.Errorf("this push's pack is over hallpass's %d MB limit", maxPack>>20)
+	errNoSpool   = errors.New("the broker has nowhere to hold this push")
 )
 
 // Spool holds pushed packs on disk while the gate checks them, so a pack
@@ -73,7 +74,7 @@ type spooled struct {
 // such as the client going away.
 func (s *Spool) take(r io.Reader) (*spooled, error) {
 	if s == nil {
-		return nil, errors.New("the broker has nowhere to hold this push")
+		return nil, errNoSpool
 	}
 	f, err := os.CreateTemp(s.dir, "pack-*")
 	if err != nil {

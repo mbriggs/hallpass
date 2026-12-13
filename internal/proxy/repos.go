@@ -63,7 +63,11 @@ func (s *Server) getRepo(ctx context.Context, url string) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", s.authHeader())
+	auth, ok := s.authHeader()
+	if !ok {
+		return nil, errors.New("hallpass has no GitHub token available")
+	}
+	req.Header.Set("Authorization", auth)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "hallpass")
 	resp, err := s.upstream.Do(req)

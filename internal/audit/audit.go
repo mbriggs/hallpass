@@ -235,22 +235,32 @@ func (f Filter) Match(r Record) bool {
 // hundred bytes; anything far longer isn't one of its records.
 const maxLine = 1 << 20
 
-// Scan calls fn for each record in r that f picks, in order. It returns how
-// many lines it read in all, so a caller can tell an empty log from one it
-// couldn't parse.
-func Scan(r io.Reader, f Filter, fn func(Record)) (lines int, err error) {
+// ScanStats reports what Scan saw in the input stream.
+type ScanStats struct {
+	Lines  int
+	Legacy int // skipped pre-v2 logfmt lines (starting with "time=")
+}
+
+// Scan calls fn for each record in r that f picks, in order. It returns counts
+// of lines read and legacy logfmt lines skipped so callers can report mixed or
+// empty logs clearly.
+func Scan(r io.Reader, f Filter, fn func(Record)) (stats ScanStats, err error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := readLine(br)
 		if errors.Is(err, io.EOF) {
-			return lines, nil
+			return stats, nil
 		}
 		if err != nil {
-			return lines, err
+			return stats, err
 		}
-		lines++
-		if rec, ok := Parse(line); ok && f.Match(rec) {
-			fn(rec)
+		stats.Lines++
+		if rec, ok := Parse(line); ok {
+			if f.Match(rec) {
+				fn(rec)
+			}
+		} else if strings.HasPrefix(strings.TrimSpace(line), "time=") {
+			stats.Legacy++
 		}
 	}
 }

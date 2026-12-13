@@ -158,6 +158,10 @@ func (l *Ledger) Record(repo gitref.Repo, branch string, tip gitref.OID, procs s
 		return err
 	}
 	defer f.Close()
+	if err := flockFile(f, syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer func() { _ = flockFile(f, syscall.LOCK_UN) }()
 	line := make([]byte, 0, len(b)+2)
 	if needsLeadingNewline(f) {
 		line = append(line, '\n')
@@ -168,6 +172,17 @@ func (l *Ledger) Record(repo gitref.Repo, branch string, tip gitref.OID, procs s
 		return err
 	}
 	return f.Sync()
+}
+
+// flockFile serializes tail inspection and appends across processes (the
+// running broker and sudo hallpass ledger add).
+func flockFile(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
 }
 
 // needsLeadingNewline reports whether f ends with a non-newline byte, such as

@@ -129,6 +129,37 @@ func TestLogReportBounds(t *testing.T) {
 	if len(refs) == 0 || refs[0].Ref == "" || refRec.Get("refs_more") == "" {
 		t.Fatalf("large refused push lost structured refusals: %+v refs_more=%q", refs, refRec.Get("refs_more"))
 	}
+
+	// HTML characters (<, >, &) and control bytes (\x1b) must never expand a
+	// single entry past audit.MaxAttr and collapse the array to [].
+	for _, tc := range []struct {
+		name   string
+		ref    string
+		reason string
+	}{
+		{"angle brackets", "refs/heads/" + strings.Repeat("<", 256), "agents can only update branches they created: '" + strings.Repeat("<", 256) + "'"},
+		{"ansi control bytes", "refs/heads/" + strings.Repeat("\x1b", 256), strings.Repeat("\x1b[31m", 100)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			l := slog.New(slog.NewJSONHandler(&b, &slog.HandlerOptions{ReplaceAttr: audit.BoundAttr}))
+			l.With("via", "ssh", "repo", "acme/widgets", "op", "receive-pack").Warn(
+				"refused", append([]any{"reason", "push"}, refusalAttrs(map[string]string{tc.ref: tc.reason})...)...)
+			rec, ok := audit.Parse(b.String())
+			if !ok {
+				t.Fatalf("failed to parse: %s", b.String())
+			}
+			got := rec.Refusals()
+			if len(got) != 1 || got[0].Ref == "" || got[0].Reason == "push" {
+				t.Fatalf("entry collapsed under escaping: %+v raw=%s", got, b.String())
+			}
+			repRec := logged(t, gitpolicy.Report{Rejected: []gitpolicy.Rejection{{Ref: tc.ref, Reason: tc.reason}}})
+			rej, more, ok := repRec.Rejected()
+			if !ok || len(rej) != 1 || more != 0 {
+				t.Fatalf("rejected collapsed under escaping: rej=%+v more=%d ok=%v", rej, more, ok)
+			}
+		})
+	}
 }
 
 func TestReportCaptureDropsSideBandProgress(t *testing.T) {
@@ -137,6 +168,8 @@ func TestReportCaptureDropsSideBandProgress(t *testing.T) {
 		return fmt.Appendf(nil, "%04x%c%s", n, band, payload)
 	}
 	var stream bytes.Buffer
+	// A valid empty pkt-line (0004) before band-2 progress must not disable filtering.
+	stream.WriteString("0004")
 	// Write > 2 MiB of side-band 2 progress before the actual band-1 report.
 	chunk := pkt(2, strings.Repeat("p", 4000)+"\n")
 	for range 600 {
@@ -156,6 +189,21 @@ func TestReportCaptureDropsSideBandProgress(t *testing.T) {
 	}
 	rep := gitpolicy.ReportStatus(rc.Bytes(), true)
 	if !rep.Answered || len(rep.Accepted) != 1 || rep.Accepted[0] != "refs/heads/agent/x" {
-		t.Fatalf("ReportStatus after 2 MiB of band-2 progress = %+v, want Answered=true Accepted=[refs/heads/agent/x]", rep)
+		t.Fatalf("ReportStatus after 0004 + 2 MiB of band-2 progress = %+v, want Answered=true Accepted=[refs/heads/agent/x]", rep)
+	}
+
+	// Band byte 0x00 must be recorded once, not repeat the 4-byte header per byte.
+	rcZero := &reportCapture{sideBand: true, max: 1024}
+	zeroPkt := []byte("0008\x00abc0000")
+	_, _ = rcZero.Write(zeroPkt)
+	if !bytes.Equal(rcZero.Bytes(), zeroPkt) {
+		t.Errorf("band-0 packet corrupted: got %q, want %q", rcZero.Bytes(), zeroPkt)
+	}
+
+	// Oversized pkt-line (> 65520) falls back to capped raw mode cleanly.
+	rcHuge := &reportCapture{sideBand: true, max: 32}
+	_, _ = rcHuge.Write([]byte("fff1" + strings.Repeat("z", 64)))
+	if len(rcHuge.Bytes()) != 32 {
+		t.Errorf("oversized pkt-line wrote %d bytes, want capped 32", len(rcHuge.Bytes()))
 	}
 }

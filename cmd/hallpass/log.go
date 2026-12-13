@@ -114,14 +114,19 @@ type logOpts struct {
 	view    audit.View
 	summary bool
 	all     bool
+	stderr  io.Writer
 }
 
 // printLog renders the records in src that f picks.
 func printLog(w io.Writer, src io.Reader, f audit.Filter, o logOpts) error {
+	stderr := o.stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 	var records []audit.Record
 	var werr error
 	p := audit.NewPrinter(w, o.view, o.all)
-	lines, err := audit.Scan(src, f, func(r audit.Record) {
+	stats, err := audit.Scan(src, f, func(r audit.Record) {
 		if o.summary {
 			records = append(records, r)
 		} else if werr == nil {
@@ -134,14 +139,17 @@ func printLog(w io.Writer, src io.Reader, f audit.Filter, o logOpts) error {
 	if err = errors.Join(err, werr); err != nil {
 		return err
 	}
+	if stats.Legacy > 0 {
+		fmt.Fprintf(stderr, "Note: skipped %d pre-v2 logfmt records.\n", stats.Legacy)
+	}
 	if o.summary {
 		return o.view.WriteSummary(w, audit.Summarize(records))
 	}
 	switch shown, hidden := p.Counts(); {
 	case shown == 0 && hidden > 0:
-		fmt.Fprintf(os.Stderr, "Nothing to show but %d routine status checks; --all shows them.\n", hidden)
+		fmt.Fprintf(stderr, "Nothing to show but %d routine status checks; --all shows them.\n", hidden)
 	case shown == 0:
-		fmt.Fprintf(os.Stderr, "Nothing matched, out of %d lines in the log.\n", lines)
+		fmt.Fprintf(stderr, "Nothing matched, out of %d lines in the log.\n", stats.Lines)
 	}
 	return nil
 }

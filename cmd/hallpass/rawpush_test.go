@@ -31,14 +31,15 @@ import (
 // rawRig is a gate in front of a fake GitHub, for pushes git itself
 // wouldn't send: a hostile client writes the wrapper's protocol by hand.
 type rawRig struct {
-	t      *testing.T
-	bare   string
-	seed   string
-	sock   string
-	gate   *sshgate.Server
-	ledger *sshgate.Ledger
-	log    *syncBuffer
-	plain  []string
+	t        *testing.T
+	bare     string
+	seed     string
+	sock     string
+	gate     *sshgate.Server
+	ledger   *sshgate.Ledger
+	log      *syncBuffer
+	plain    []string
+	lastExit int
 }
 
 const zeroOID = "0000000000000000000000000000000000000000"
@@ -155,6 +156,7 @@ func (r *rawRig) send(command string, pack []byte, hangUp bool) (stdout, stderr 
 		r.t.Fatal(err)
 	}
 	var so, se bytes.Buffer
+	r.lastExit = -1
 	read := func() bool {
 		kind, data, err := wire.ReadFrame(c)
 		if err != nil {
@@ -166,6 +168,9 @@ func (r *rawRig) send(command string, pack []byte, hangUp bool) (stdout, stderr 
 		case wire.FrameStderr:
 			se.Write(data)
 		case wire.FrameExit:
+			if len(data) > 0 {
+				r.lastExit = int(data[0])
+			}
 			return false
 		}
 		return true
@@ -264,6 +269,9 @@ func TestPushMustAskForGitHubsReport(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "hallpass logs what GitHub does with each ref") {
 		t.Errorf("stderr %q, want refusal message for client that omitted report-status", stderr)
+	}
+	if r.lastExit != 1 {
+		t.Errorf("exit code = %d, want 1", r.lastExit)
 	}
 	if got, err := r.gitTry(r.bare, "rev-parse", "--verify", "-q", "refs/heads/agent/quiet"); err == nil {
 		t.Errorf("GitHub has agent/quiet at %s", got)
@@ -591,5 +599,378 @@ func TestSlowSpoolUploadSurvivesShortUpstreamIdle(t *testing.T) {
 	}
 	if got := runGit(bare, "rev-parse", "refs/heads/agent/slow"); got != oid {
 		t.Errorf("agent/slow = %q, want %s", got, oid)
+	}
+}
+
+// If main advances during the first workflow check (triggering a second
+// WorkflowChanges fetch) and the pushed agent branch becomes the default branch
+// during that second fetch, the broker must reconfirm the default branch and
+// refuse the push without push.default.
+func TestSecondFetchDefaultBranchSwitchRefused(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	tmp, err := os.MkdirTemp("/tmp", "hprace2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	plain := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x"}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), plain...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	root := filepath.Join(tmp, "gh")
+	bare := filepath.Join(root, "acme", "widgets.git")
+	seed := filepath.Join(tmp, "seed")
+	runGit(tmp, "init", "-q", "--bare", "-b", "main", bare)
+	runGit(bare, "config", "uploadpack.allowFilter", "true")
+	runGit(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	runGit(tmp, "init", "-q", "-b", "main", seed)
+	os.MkdirAll(filepath.Join(seed, ".github", "workflows"), 0o755)
+	os.WriteFile(filepath.Join(seed, ".github", "workflows", "ci.yml"), []byte("on: push\n"), 0o644)
+	runGit(seed, "add", "-A")
+	runGit(seed, "commit", "-q", "-m", "main v1")
+	runGit(seed, "push", "-q", bare, "main")
+
+	// Agent owns branch "topic" at t1.
+	runGit(seed, "checkout", "-q", "-b", "topic")
+	os.WriteFile(filepath.Join(seed, "topic.txt"), []byte("v1\n"), 0o644)
+	runGit(seed, "add", "topic.txt")
+	runGit(seed, "commit", "-q", "-m", "topic v1")
+	t1 := runGit(seed, "rev-parse", "HEAD")
+	runGit(seed, "push", "-q", bare, "topic")
+
+	// Prepare main v2 (no workflow change) and push it to a staging ref so bare has the object.
+	runGit(seed, "checkout", "-q", "main")
+	os.WriteFile(filepath.Join(seed, "readme.txt"), []byte("v2\n"), 0o644)
+	runGit(seed, "add", "readme.txt")
+	runGit(seed, "commit", "-q", "-m", "main v2")
+	m2 := runGit(seed, "rev-parse", "HEAD")
+	runGit(seed, "push", "-q", bare, "HEAD:refs/heads/staging-main-v2")
+
+	// Prepare agent update t1 -> t2 on topic (no workflow change).
+	runGit(seed, "checkout", "-q", "topic")
+	os.WriteFile(filepath.Join(seed, "topic.txt"), []byte("v2\n"), 0o644)
+	runGit(seed, "add", "topic.txt")
+	runGit(seed, "commit", "-q", "-m", "topic v2")
+	t2 := runGit(seed, "rev-parse", "HEAD")
+	packCmd := exec.Command("git", "pack-objects", "--stdout", "--revs", "-q")
+	packCmd.Dir, packCmd.Env = seed, append(os.Environ(), plain...)
+	packCmd.Stdin = strings.NewReader(t2 + "\n^" + t1 + "\n")
+	pack, err := packCmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub, _ := ssh.NewPublicKey(&key.PublicKey)
+	var fetches atomic.Int32
+	addr, hostKey := fakeGitHubSSH(t, root, pub, func(svc string, env []string) io.Writer {
+		if svc == "git-upload-pack" && slices.Contains(env, "GIT_PROTOCOL=version=2") {
+			switch fetches.Add(1) {
+			case 1:
+				// First fetch: advance main so checkAndConfirmPack triggers a second fetch.
+				if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", m2).CombinedOutput(); err != nil {
+					t.Errorf("update-ref: %s", out)
+				}
+			case 2:
+				// Second fetch: make topic the default branch before forwarding.
+				if out, err := exec.Command("git", "-C", bare, "symbolic-ref", "HEAD", "refs/heads/topic").CombinedOutput(); err != nil {
+					t.Errorf("symbolic-ref: %s", out)
+				}
+			}
+		}
+		return nil
+	})
+	sock := filepath.Join(tmp, "ssh.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	spool, err := sshgate.OpenSpool(filepath.Join(tmp, "spool"), sshgate.MaxSpool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := sshgate.OpenLedger("")
+	t1OID, _ := gitref.ParseOID(t1)
+	if err := ledger.Record(widgets, "topic", t1OID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := sshgate.NewServer(sshgate.Options{
+		Config: &config.Config{
+			SSH:               &config.Key{},
+			Repos:             []config.Repo{{Match: "acme/widgets"}},
+			ProtectedBranches: []string{"main"},
+		},
+		Signer:    key,
+		Ledger:    ledger,
+		Spool:     spool,
+		Log:       slog.New(slog.DiscardHandler),
+		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
+		Addrs:     []string{addr},
+		HostKeys:  []string{hostKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gate.Serve(ln) }()
+
+	rig := &rawRig{t: t, bare: bare, seed: seed, sock: sock, gate: gate, plain: plain}
+	out, _ := rig.push(t1+" "+t2+" refs/heads/topic\x00report-status", pack)
+	if got := fetches.Load(); got < 2 {
+		t.Fatalf("setup: saw %d blobless fetches, want >= 2", got)
+	}
+	if !strings.Contains(out, "default branch") {
+		t.Errorf("push to branch made default during second fetch was not refused: %q", out)
+	}
+	if got := runGit(bare, "rev-parse", "refs/heads/topic"); got != t1 {
+		t.Errorf("refs/heads/topic moved to %s, want %s", got, t1)
+	}
+}
+
+// When a push to the default branch passes initially under push.default and the
+// default switches away mid-push, push.any must not retroactively grant shared
+// status after FastForward checks have already run.
+func TestDefaultSwitchAwayDoesNotGrantNewShare(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	tmp, err := os.MkdirTemp("/tmp", "hpshare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	plain := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x"}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), plain...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	root := filepath.Join(tmp, "gh")
+	bare := filepath.Join(root, "acme", "widgets.git")
+	seed := filepath.Join(tmp, "seed")
+	runGit(tmp, "init", "-q", "--bare", "-b", "main", bare)
+	runGit(bare, "config", "uploadpack.allowFilter", "true")
+	runGit(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	runGit(tmp, "init", "-q", "-b", "main", seed)
+	os.WriteFile(filepath.Join(seed, "a.txt"), []byte("1\n"), 0o644)
+	runGit(seed, "add", "a.txt")
+	runGit(seed, "commit", "-q", "-m", "main v1")
+	m1 := runGit(seed, "rev-parse", "HEAD")
+	runGit(seed, "push", "-q", bare, "main")
+
+	// Branch "other" will become default mid-push.
+	runGit(seed, "checkout", "-q", "-b", "other")
+	os.WriteFile(filepath.Join(seed, "b.txt"), []byte("2\n"), 0o644)
+	runGit(seed, "add", "b.txt")
+	runGit(seed, "commit", "-q", "-m", "other")
+	runGit(seed, "push", "-q", bare, "other")
+
+	// Build an orphan commit (non-fast-forward relative to m1) to push to main.
+	runGit(seed, "checkout", "-q", "--orphan", "rewrite")
+	runGit(seed, "rm", "-rf", "-q", ".")
+	os.WriteFile(filepath.Join(seed, "c.txt"), []byte("3\n"), 0o644)
+	runGit(seed, "add", "c.txt")
+	runGit(seed, "commit", "-q", "-m", "rewrite main")
+	m2 := runGit(seed, "rev-parse", "HEAD")
+	packCmd := exec.Command("git", "pack-objects", "--stdout", "--revs", "-q")
+	packCmd.Dir, packCmd.Env = seed, append(os.Environ(), plain...)
+	packCmd.Stdin = strings.NewReader(m2 + "\n")
+	pack, err := packCmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub, _ := ssh.NewPublicKey(&key.PublicKey)
+	var flipped atomic.Bool
+	addr, hostKey := fakeGitHubSSH(t, root, pub, func(svc string, env []string) io.Writer {
+		if svc == "git-upload-pack" && slices.Contains(env, "GIT_PROTOCOL=version=2") && flipped.CompareAndSwap(false, true) {
+			if out, err := exec.Command("git", "-C", bare, "symbolic-ref", "HEAD", "refs/heads/other").CombinedOutput(); err != nil {
+				t.Errorf("symbolic-ref: %s", out)
+			}
+		}
+		return nil
+	})
+	sock := filepath.Join(tmp, "ssh.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	spool, err := sshgate.OpenSpool(filepath.Join(tmp, "spool"), sshgate.MaxSpool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := sshgate.NewServer(sshgate.Options{
+		Config: &config.Config{
+			SSH: &config.Key{},
+			Repos: []config.Repo{{
+				Match: "acme/widgets",
+				Allow: []config.Grant{"push.default", "push.any"},
+			}},
+		},
+		Signer:    key,
+		Ledger:    sshgate.OpenLedger(""),
+		Spool:     spool,
+		Log:       slog.New(slog.DiscardHandler),
+		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
+		Addrs:     []string{addr},
+		HostKeys:  []string{hostKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gate.Serve(ln) }()
+
+	rig := &rawRig{t: t, bare: bare, seed: seed, sock: sock, gate: gate, plain: plain}
+	out, _ := rig.push(m1+" "+m2+" refs/heads/main\x00report-status", pack)
+	if !flipped.Load() {
+		t.Fatal("setup: HEAD never flipped")
+	}
+	if !strings.Contains(out, "agents can only update branches they created") {
+		t.Errorf("former default branch was not refused on recheck: %q", out)
+	}
+	if got := runGit(bare, "rev-parse", "refs/heads/main"); got != m1 {
+		t.Errorf("refs/heads/main moved to %s, want %s", got, m1)
+	}
+}
+
+// A client that stalls silently mid-pack must time out once after Idle, exit
+// non-zero, and log "failed" rather than draining the socket for a second Idle
+// period and logging a policy refusal.
+func TestStalledPackUploadFailsOnceWithoutRearmingIdle(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	tmp, err := os.MkdirTemp("/tmp", "hpstall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	plain := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x"}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), plain...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	root := filepath.Join(tmp, "gh")
+	bare := filepath.Join(root, "acme", "widgets.git")
+	seed := filepath.Join(tmp, "seed")
+	runGit(tmp, "init", "-q", "--bare", "-b", "main", bare)
+	runGit(tmp, "init", "-q", "-b", "main", seed)
+	runGit(seed, "commit", "-q", "--allow-empty", "-m", "seed")
+	runGit(seed, "push", "-q", bare, "main")
+	oid := runGit(seed, "rev-parse", "HEAD")
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub, _ := ssh.NewPublicKey(&key.PublicKey)
+	addr, hostKey := fakeGitHubSSH(t, root, pub, func(string, []string) io.Writer { return nil })
+	sock := filepath.Join(tmp, "ssh.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	spool, err := sshgate.OpenSpool(filepath.Join(tmp, "spool"), sshgate.MaxSpool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logBuf syncBuffer
+	const idle = 250 * time.Millisecond
+	gate, err := sshgate.NewServer(sshgate.Options{
+		Config: &config.Config{
+			SSH:               &config.Key{},
+			Repos:             []config.Repo{{Match: "acme/widgets"}},
+			ProtectedBranches: []string{"main"},
+		},
+		Signer:    key,
+		Ledger:    sshgate.OpenLedger(""),
+		Spool:     spool,
+		Log:       slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
+		Addrs:     []string{addr},
+		HostKeys:  []string{hostKey},
+		Limits:    sshgate.Limits{Idle: idle},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gate.Serve(ln) }()
+
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	hdr, _ := json.Marshal(wire.SSHHeader{Service: "git-receive-pack", Repo: "acme/widgets"})
+	if _, err := c.Write(append(hdr, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	var so, se bytes.Buffer
+	exitCode := -1
+	read := func() bool {
+		kind, data, err := wire.ReadFrame(c)
+		if err != nil {
+			return false
+		}
+		switch kind {
+		case wire.FrameStdout:
+			so.Write(data)
+		case wire.FrameStderr:
+			se.Write(data)
+		case wire.FrameExit:
+			if len(data) > 0 {
+				exitCode = int(data[0])
+			}
+			return false
+		}
+		return true
+	}
+	for !bytes.HasSuffix(so.Bytes(), []byte("0000")) {
+		if !read() {
+			t.Fatalf("no ref list: stderr=%q", se.String())
+		}
+	}
+	so.Reset()
+	start := time.Now()
+	// Send valid push command + partial pack header, then stay silent without closing.
+	if _, err := io.WriteString(c, pktLine(zeroOID+" "+oid+" refs/heads/agent/stalled\x00report-status\n")+"0000PACK"); err != nil {
+		t.Fatal(err)
+	}
+	for read() {
+	}
+	elapsed := time.Since(start)
+	if elapsed >= 2*idle-50*time.Millisecond {
+		t.Errorf("stalled upload took %v (>= ~2x Idle %v), idleConn was re-armed", elapsed, idle)
+	}
+	if exitCode != 1 {
+		t.Errorf("exit code = %d, want 1 (stderr=%q)", exitCode, se.String())
+	}
+	logged := string(logBuf.Bytes())
+	if !strings.Contains(logged, `"msg":"failed"`) || strings.Contains(logged, `"msg":"refused"`) {
+		t.Errorf("unexpected log for stalled upload:\n%s", logged)
 	}
 }
