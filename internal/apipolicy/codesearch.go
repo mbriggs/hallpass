@@ -1,6 +1,7 @@
 package apipolicy
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -15,7 +16,21 @@ import (
 // broker still names only repositories the broker checked.
 var scopes = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(repo|org|user|owner):`)
 
-var boolean = regexp.MustCompile("(?i)(^|[ ()])(or|and|not)($|[ ()])")
+// boolean finds an operator, which may run straight into what follows it, as
+// in OR"x" or OR/x/.
+var boolean = regexp.MustCompile(`(?i)(^|[ ()])(or|and|not)($|[^a-z0-9_-])`)
+
+// phrase matches a quoted phrase, whose words aren't operators.
+var phrase = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// regex matches a code search regular expression, whose words aren't
+// operators either, though one may follow it directly, as in /x/OR. It
+// starts a term, so a path like src/or/main.go isn't one.
+var regex = regexp.MustCompile(`^(-?)/(?:[^/\\]|\\.)*/`)
+
+// codeQualifier is a code search qualifier with its value missing. Code
+// search takes other words ending in a colon as text.
+var codeQualifier = regexp.MustCompile(`(?i)^-?(extension|filename|fork|in|is|archived|language|path|size|symbol|content):$`)
 
 // Only top-level, standalone qualifiers can constrain the entire search.
 // Count raw scopes separately so a qualifier hidden in a phrase, negation,
@@ -44,7 +59,7 @@ func searchRepos(q string, code bool) ([]gitref.Repo, error) {
 	}
 	var repos []gitref.Repo
 	depth, start := 0, 0
-	quoted := false
+	quoted, inRegex := false, false
 	for i := 0; i <= len(q); i++ {
 		c := byte(' ')
 		if i < len(q) {
@@ -57,6 +72,15 @@ func searchRepos(q string, code bool) ([]gitref.Repo, error) {
 			i++
 			continue
 		}
+		if code && !quoted && c == '/' && (i == 0 || !midPath(q[i-1])) {
+			inRegex = true
+		}
+		// GitHub reads these as text inside a /regex/, where one could hide
+		// an OR from the checks below. Where the regex ends is GitHub's to
+		// say, so none may follow its start.
+		if inRegex && (c == '"' || c == '(' || c == ')') {
+			return nil, errorf("hallpass doesn't allow quotes or parentheses in or after a /regex/; put quoted phrases before it")
+		}
 		if c == '"' {
 			quoted = !quoted
 			continue
@@ -65,10 +89,14 @@ func searchRepos(q string, code bool) ([]gitref.Repo, error) {
 			continue
 		}
 		term := q[start:i]
-		if !code && strings.HasSuffix(term, ":") && strings.HasPrefix(strings.TrimLeft(q[i:], " "), "repo:") {
+		if strings.HasSuffix(term, ":") && (!code || codeQualifier.MatchString(term)) && strings.HasPrefix(strings.ToLower(strings.TrimLeft(q[i:], " ")), "repo:") {
 			return nil, errorf("a search qualifier needs a value before the next term")
 		}
-		if depth == 0 && !strings.Contains(term, "\"") && boolean.MatchString(term) {
+		words := phrase.ReplaceAllString(term, " ")
+		if code {
+			words = regex.ReplaceAllString(words, "$1 ")
+		}
+		if depth == 0 && boolean.MatchString(words) {
 			return nil, errorf("group boolean operators in parentheses outside repo: qualifiers")
 		}
 		if depth == 0 && strings.HasPrefix(strings.ToLower(term), "repo:") {
@@ -111,6 +139,12 @@ func searchRepos(q string, code bool) ([]gitref.Repo, error) {
 	return repos, nil
 }
 
+// midPath reports whether a slash after c is part of a path or glob, like
+// cmd/main.go or **/x, and so doesn't start a /regex/.
+func midPath(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_.*/", c) >= 0
+}
+
 func searched(repos []gitref.Repo, name string) bool {
 	for _, r := range repos {
 		if strings.EqualFold(name, r.String()) {
@@ -131,6 +165,9 @@ func codeAnswer(repos ...gitref.Repo) func(any) error {
 		if !ok {
 			return errorf("GitHub's answer to a code search had no list of results")
 		}
+		if err := countOnly(m, items); err != nil {
+			return err
+		}
 		for _, it := range items {
 			item, _ := it.(map[string]any)
 			r, _ := item["repository"].(map[string]any)
@@ -142,6 +179,16 @@ func codeAnswer(repos ...gitref.Repo) func(any) error {
 	}
 }
 
+// countOnly refuses an answer that counts results but shows none, like a page
+// past the last, since nothing in it says which repos were counted.
+func countOnly(m map[string]any, items []any) error {
+	n, _ := m["total_count"].(json.Number)
+	if len(items) == 0 && n != "" && n != "0" {
+		return errorf("GitHub counted search results but showed none, so hallpass can't check which repos they're in. Ask for an earlier page")
+	}
+	return nil
+}
+
 // issueAnswer checks GitHub's answer to an issue or PR search confined to
 // repo, as codeAnswer does for code: every result must be in repo, however
 // GitHub read the query.
@@ -151,6 +198,9 @@ func issueAnswer(repos ...gitref.Repo) func(any) error {
 		items, ok := m["items"].([]any)
 		if !ok {
 			return errorf("GitHub's answer to a search had no list of results")
+		}
+		if err := countOnly(m, items); err != nil {
+			return err
 		}
 		for _, it := range items {
 			item, _ := it.(map[string]any)

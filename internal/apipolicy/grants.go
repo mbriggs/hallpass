@@ -212,6 +212,12 @@ func CheckField(key string) error {
 	if d == nil || (d.Kind != ast.Object && d.Kind != ast.Interface) {
 		return errorf("field:%s: GitHub's schema has no object type %s", key, typ)
 	}
+	if typ == "GitObject" || commitNames[field] || typ == "Commit" {
+		w := walker{schema: s}
+		if slices.Contains(w.possible(d), "Commit") {
+			return errorf("field:%s would name commits in private forks, which an allowed repo's object store may also serve", key)
+		}
+	}
 	f := d.Fields.ForName(field)
 	if f == nil {
 		return errorf("field:%s: %s has no field %s", key, typ, field)

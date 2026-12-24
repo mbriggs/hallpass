@@ -123,6 +123,8 @@ func TestGraphQLOps(t *testing.T) {
 		{"assign and label on edit", gql(`mutation{updateIssue(input:{id:"X",assigneeIds:["U"],labelIds:["L"]}){clientMutationId}}`, nil), []op.Op{op.IssueEdit, op.Assign, op.Labels}},
 		{"auto-merge", gql(`mutation{enablePullRequestAutoMerge(input:{pullRequestId:"X",mergeMethod:SQUASH}){clientMutationId}}`, nil), []op.Op{op.PRMerge}},
 		{"merge queue", gql(`mutation{enqueuePullRequest(input:{pullRequestId:"X"}){clientMutationId}}`, nil), []op.Op{op.PRMerge}},
+		{"resolve a thread", gql(`mutation{resolveReviewThread(input:{threadId:"X"}){clientMutationId}}`, nil), []op.Op{op.ReviewResolve}},
+		{"reopen a thread", gql(`mutation{unresolveReviewThread(input:{threadId:"X"}){clientMutationId}}`, nil), []op.Op{op.ReviewResolve}},
 		{"add labels", gql(`mutation{addLabelsToLabelable(input:{labelableId:"X",labelIds:["L"]}){clientMutationId}}`, nil), []op.Op{op.Labels}},
 	}
 	for _, c := range cases {
