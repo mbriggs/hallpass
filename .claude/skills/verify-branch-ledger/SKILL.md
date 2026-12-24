@@ -33,8 +33,8 @@ Check the model when a diff changes any of these:
 | `gitpolicy.ReadPush`, `RefUpdate.Create`, `RefUpdate.Delete` in `internal/gitpolicy/git.go` | `AgentSendsPush`, `IsCreate`, `IsDelete` |
 | `CheckPush` (including its refusal of a ref named twice), `checkUpdate`, `Branches.Tip` in `internal/gitpolicy/git.go` | `BrokerChecksPush`, `Allowed` |
 | `gitpolicy.ReportStatus` in `internal/gitpolicy/git.go` | `GitHubAnswers` (which refs count as accepted) |
-| `relayPush` in `internal/sshgate/gate.go`: the `CheckPush` call, the forward to GitHub, the `Ledger.Record` loop | `BrokerChecksPush`, `GitHubAnswers`, `BrokerRecords` |
-| `stale` in `internal/sshgate/gate.go`, and the ref list `relayPush` reads for it | `AgentSendsPush` (`fresh`), `BrokerChecksPush` |
+| `relayPush` in `internal/sshgate/push.go`: the `CheckPush` call, the forward to GitHub, the `Ledger.Record` loop | `BrokerChecksPush`, `GitHubAnswers`, `BrokerRecords` |
+| `stale` in `internal/sshgate/refs.go`, and the ref list `relayPush` reads for it | `AgentSendsPush` (`fresh`), `BrokerChecksPush` |
 | `Ledger.Tip`, `Ledger.Record`, `OpenLedger` in `internal/sshgate/ledger.go` | `Allowed`, `BrokerRecords`, `BrokerRestarts` |
 | the `OpenLedger` call in `serve`, `cmd/hallpass/main.go` | `BrokerRestarts` |
 | `ledger add` in `cmd/hallpass/ledger.go`, and the `system.Restart` it calls in `internal/system/system_linux.go` and `system_darwin.go` | `UserAddsLedgerEntry`, then `BrokerRestarts` |
@@ -98,7 +98,7 @@ These broken variants of the model must fail. If a change makes one pass, the mo
 
 The model covers creates, updates, and deletes of branches under `refs/heads/`, over SSH, the only way agents push. It leaves these out:
 
-- The default branch. The ledger doesn't record it, and with the `push.default` operation agents may update it without the ledger, which is intended. In an empty repo (`headBranch` in `gate.go` returns no default), By default `checkUpdate` lets a create through without `push.default`, and nothing else. Updates and deletes still meet the ledger, which `TestCheckPushEmptyRepo` pins. Protected-pattern, tag, and ref-name rules don't depend on the ledger either.
+- The default branch. The ledger doesn't record it, and with the `push.default` operation agents may update it without the ledger, which is intended. In an empty repo (`headBranch` in `refs.go` returns no default), By default `checkUpdate` lets a create through without `push.default`, and nothing else. Updates and deletes still meet the ledger, which `TestCheckPushEmptyRepo` pins. Protected-pattern, tag, and ref-name rules don't depend on the ledger either.
 - Pushes that name a ref twice. `CheckPush` refuses them, and `TestCheckPush` checks that.
 - Lines in `branches.jsonl` from before commits were recorded. `OpenLedger` keeps them with no commit, which matches no push, as `TestLedgerReplaysTips` checks.
 - The workflow check in `relayPush`.
@@ -114,7 +114,8 @@ If a property no longer says what hallpass promises, take that to the user. Don'
 ## Coverage and sync
 
 - Covered files and their hashes: `verify/branch-ledger/covered.sha256`, written by `check.sh --resync`.
-- Last confirmed: 2026-12-24 on `c72ed3f`, which added AWS profiles. In `main.go` it adds the `aws` command, its usage and status text, and an `aws` count in `serve`'s startup log line. The `OpenLedger` call and everything `serve` passes the gate are unchanged, so no action changes.
+- Last confirmed: 2026-12-24 on `63622f2` plus the split of `gate.go`. `relayPush` and `checkAndConfirmPack` moved to `push.go`, and `stale`, `headBranch` and the ref list parsing to `refs.go`, both now covered. Every line moved unchanged, so no action changes.
+- Previously confirmed: 2026-12-24 on `c72ed3f`, which added AWS profiles. In `main.go` it adds the `aws` command, its usage and status text, and an `aws` count in `serve`'s startup log line. The `OpenLedger` call and everything `serve` passes the gate are unchanged, so no action changes.
 - Previously confirmed: 2026-12-12 on `v2-hardening` (following `a6eb25c`). `Ledger.Record` holds an exclusive `flock` across tail check, append, and sync so broker and `ledger add` writes serialize across processes; `checkAndConfirmPack` reconfirms the default branch in a bounded loop after any workflow recheck fetch and takes `allowNewShares bool` directly; `defaultBranch` streams upload-pack advertisements via `readDefaultRef` in O(1) memory; stalled pack uploads fail directly without re-draining `in`. Every modeled action and step ordering is unchanged, and the additional default-branch recheck only refuses more.
 - Previously confirmed: 2026-12-12 on `a6eb25c` (`go-v2`). The git push policy and ancestry check moved from `internal/policy/git.go` and `internal/sshgate/ancestry.go` to `internal/gitpolicy/{git,ancestry}.go` using 20-byte `gitref.OID` values; `OpenLedger` skips oversized lines rather than stopping the scan; `Ledger.Record` prepends a leading newline when `branches.jsonl` does not end with one so a prior short write cannot corrupt the next appended record; `checkAndConfirmPack` also rechecks workflows when the default branch moves mid-push (which only refuses more); `serve`, `sshgate`, and `proxy` use `NewServer` constructors and immutable `config.Snapshot`. Every modeled action and step ordering is unchanged.
 - Previously confirmed: 2026-12-12 on `63917c2` plus the shared-branch changes above. The grant checks in `internal/proxy/ownership.go` and `internal/gitpolicy/ancestry.go` are covered by the drift check.

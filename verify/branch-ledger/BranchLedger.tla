@@ -9,7 +9,7 @@
 (* so a branch the user changed no longer matches.                         *)
 (*                                                                         *)
 (* This model covers one repo. Agents push over SSH through relayPush in   *)
-(* internal/sshgate/gate.go, the only push path. The user changes          *)
+(* internal/sshgate/push.go, the only push path. The user changes          *)
 (* branches with their own credentials, which the broker never sees, and   *)
 (* runs sudo hallpass ledger add.                                          *)
 (*                                                                         *)
@@ -112,7 +112,7 @@ Init ==
    its ref. The model reads the list in this step, the latest it can be
    read; the user may change a branch after it.
    Code: readAdvertisement and gitpolicy.ReadPush, called from relayPush in
-   internal/sshgate/gate.go. *)
+   internal/sshgate/push.go. *)
 AgentSendsPush(p) ==
     /\ push[p].pc = "idle"
     /\ \E S \in SUBSET Names, atomic \in BOOLEAN :
@@ -142,7 +142,7 @@ AgentSendsPush(p) ==
    scope; Names holds no default or protected branch.
    Code: gitpolicy.CheckPush and checkUpdate in internal/gitpolicy/git.go, with
    Tip wired to s.Ledger.Tip in relayPush, and stale in
-   internal/sshgate/gate.go. *)
+   internal/sshgate/refs.go. *)
 (* SharedTips abstracts the policy, PR identity and ancestry checks.
    The old SHA must still match at GitHub. Delegated updates never create
    ledger authority, even after a restart. *)

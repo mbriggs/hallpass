@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mbriggs/hallpass/internal/gitref"
+	"github.com/mbriggs/hallpass/internal/wire"
 )
 
 // A fetch of a repo outside the allowlist goes to GitHub over smart HTTP
@@ -321,4 +323,33 @@ func wantsV2(gitProtocol string) bool {
 		}
 	}
 	return false
+}
+
+// serveAnonymous serves a fetch of a repo the allowlist doesn't cover,
+// without a credential. why is the allowlist's refusal.
+func (s *Server) serveAnonymous(repo gitref.Repo, gitProtocol, why string, in *bufio.Reader, o *out, log *slog.Logger, fail func(string, ...any), idle time.Duration) {
+	if !wantsV2(gitProtocol) {
+		fail("hallpass fetches repos outside the allowlist without a credential only over git protocol v2, and this git asked for an older one. Run it with git -c protocol.version=2. " + why)
+		return
+	}
+	select {
+	case s.anonymous <- struct{}{}:
+		defer func() { <-s.anonymous }()
+	default:
+		fail("the broker is handling too many fetches without a credential; try again")
+		return
+	}
+	now, err := s.fetchAnonymous(repo, why, in, o.writer(wire.FrameStdout), idle)
+	log = log.With("anonymous", true)
+	if now != repo {
+		log = log.With("now", now.String())
+	}
+	if err != nil {
+		log.Warn("refused", "reason", err.Error())
+		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
+		_ = o.frame(wire.FrameExit, []byte{1})
+		return
+	}
+	_ = o.frame(wire.FrameExit, []byte{0})
+	log.Info("allowed", "exit", 0)
 }
