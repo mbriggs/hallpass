@@ -45,7 +45,7 @@ func takeProfile(argv []string) (profile string, rest []string, err error) {
 		return "", nil, err
 	}
 	switch rest[0] {
-	case "allow", "disallow", "policy", "ledger":
+	case "allow", "disallow", "policy", "ledger", "grant", "revoke":
 		return name, rest, nil
 	case "aws":
 		// The keys behind AWS profiles are the machine's.
@@ -186,6 +186,7 @@ func profileRemove(args []string) error {
 		return err
 	}
 	cfg.Profiles = slices.DeleteFunc(cfg.Profiles, func(p config.Profile) bool { return p.Name == args[0] })
+	cfg.Timed = slices.DeleteFunc(cfg.Timed, func(g config.TimedGrant) bool { return g.Profile == args[0] })
 	if err := commit(cfg); err != nil {
 		return err
 	}

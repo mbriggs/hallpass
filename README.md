@@ -343,6 +343,22 @@ GraphQL: hallpass: agents may not merge PRs or add them to the merge queue in ac
 The settings live in `/etc/hallpass/hallpass.toml` as `allow` and `deny`
 lists, at the top level and on each `[[repo]]`.
 
+### Temporary grants
+
+To allow something once in a while, like merging tonight's release, give a
+grant that ends by itself:
+
+```sh
+sudo /opt/hallpass/bin/hallpass grant acme/widgets pr.merge --for 2h
+sudo /opt/hallpass/bin/hallpass revoke acme/widgets pr.merge
+```
+
+`grant` takes operations and `read:` routes, for up to 7 days, in one repo
+that's already in the allowlist. A deny in the policy still holds. `hallpass status`
+lists the grants in force. The broker checks the time on every request, and
+again before it forwards a push. What a grant started, like auto-merge or a
+workflow, goes on after it ends.
+
 ### Protected paths
 
 A push can't change `.github/workflows` or Dependabot's config in any repo.
@@ -728,11 +744,13 @@ Run `hallpass help` for the full list. Root commands go through
 | `allow OWNER/REPO [--read]` | root | Lets agents use a repo, or `OWNER/*` |
 | `disallow OWNER/REPO` | root | Removes an allowlist entry |
 | `policy allow\|deny\|reset OP... [--repo OWNER/REPO]` | root | Changes what agents may do, everywhere or in one entry |
+| `grant OWNER/REPO NAME... --for 2h` | root | Allows operations or reads in one repo until then. See [Temporary grants](#temporary-grants) |
+| `revoke OWNER/REPO [NAME...]` | root | Ends temporary grants early |
 | `policy show [OWNER/REPO]` | you | Lists the operations and protected paths, or what's in effect in one repo |
 | `profile add NAME --uid N [--signing] [--aws NAME] [--shared-uid]` | root | Gives some agents a policy and sockets of their own. See [Profiles](#profiles) |
 | `profile list` | you | Lists the profiles, their repos, and where their sockets are |
 | `profile remove NAME` | root | Removes a profile, its sockets, and its record of branches |
-| `--profile NAME COMMAND` | as COMMAND | Runs `allow`, `disallow`, `policy`, or `ledger` on a profile, or `gh`, `status`, `doctor`, or `aws` through its sockets |
+| `--profile NAME COMMAND` | as COMMAND | Runs `allow`, `disallow`, `policy`, `grant`, `revoke`, or `ledger` on a profile, or `gh`, `status`, `doctor`, or `aws` through its sockets |
 | `log --summary` | you | Counts refusals by category since startup |
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |

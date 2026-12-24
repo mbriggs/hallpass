@@ -205,6 +205,8 @@ func (s *Server) serveGH(rw http.ResponseWriter, r *http.Request) {
 			ops := slices.Clone(d.Ops)
 			if d.Authored != "" {
 				ok, isPR, err := s.authored(r.Context(), d.Authored)
+				// A temporary grant can end while GitHub answers.
+				rule, _ = s.cfg.Allowed(d.Repo)
 				switch {
 				case err != nil:
 					refuse(http.StatusBadGateway, "couldn't check who wrote it: "+err.Error())

@@ -140,6 +140,9 @@ func init() {
 // Defaults is the set when the config says nothing.
 func Defaults() Set { return defaultSet }
 
+// Pushes is the set of operations that decide what a push may do.
+func Pushes() Set { return Of(PushMine, PushAny, PushRewrite, PushDelete, PushDefault) }
+
 // Of builds a Set containing each known operation in ops.
 func Of(ops ...Op) Set {
 	var s Set

@@ -96,7 +96,13 @@ func disallow(profile string, args []string) error {
 		return fmt.Errorf("%s isn't in the allowlist", match)
 	}
 	rules.Repos = kept
-	if err := commitRules(cfg, rules); err != nil {
+	if err := cfg.SetRules(rules); err != nil {
+		return err
+	}
+	if err := cfg.DropUnlisted(profile); err != nil {
+		return err
+	}
+	if err := commit(cfg); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Removed %s. A broader entry, like OWNER/*, may still cover it.\n", match)

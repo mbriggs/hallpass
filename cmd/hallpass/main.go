@@ -54,13 +54,16 @@ Maintenance, as root:
   policy allow|deny|reset OP... [--repo OWNER/REPO]
                                        change what agents may do, everywhere or in one repo
   policy show [OWNER/REPO]             list the operations and what's in effect
+  grant OWNER/REPO OP... --for 2h      allow something in one repo for a while
+  revoke OWNER/REPO [OP...]            end a temporary grant early
   ledger add OWNER/REPO BRANCH COMMIT  let agents update a branch they didn't create, at COMMIT
   ledger list OWNER/REPO               list the branches agents may update
   profile add NAME --uid N [--signing] [--aws NAME] [--shared-uid]
                                        give some agents a policy and sockets of their own,
                                        like those in a container
   profile list | profile remove NAME
-  --profile NAME COMMAND               run allow, disallow, policy, or ledger on a profile,
+  --profile NAME COMMAND               run allow, disallow, policy, grant, revoke, or
+                                       ledger on a profile,
                                        or gh, status, doctor, or aws through its sockets
   log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]
                                        what agents asked for and what was refused,
@@ -121,6 +124,10 @@ func main() {
 		err = disallow(profile, args)
 	case "policy":
 		err = policyCmd(profile, args)
+	case "grant":
+		err = grantCmd(profile, args)
+	case "revoke":
+		err = revokeCmd(profile, args)
 	case "profile":
 		err = profileCmd(args)
 	case "status":
@@ -319,6 +326,13 @@ func status(args []string) error {
 	}
 	if st.Policy != "" {
 		fmt.Printf("policy:   %s\n", st.Policy)
+	}
+	for i, g := range st.Grants {
+		label := "grants:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Printf("%-9s %s\n", label, g)
 	}
 	fmt.Printf("audit:    %s\n", system.LogHint())
 	if len(failed) > 0 {

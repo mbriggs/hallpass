@@ -173,6 +173,10 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Rep
 			}
 		}
 	}
+	// A temporary grant can end while the pack streams.
+	if now, _ := s.cfg.Allowed(repo); rule.Ops&^now.Ops&op.Pushes() != 0 {
+		return refuse(all(push, "a temporary grant ended while hallpass was checking this push; push again"))
+	}
 	// Logged before any of it goes, so the log holds what was sent even if
 	// the broker stops before GitHub answers.
 	log.Info("forwarded", sent(push)...)

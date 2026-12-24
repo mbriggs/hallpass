@@ -291,7 +291,10 @@ func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) wire.Resp
 			if err != nil {
 				return refuse(err.Error())
 			}
-			return wire.Response{Status: st}
+			// Clients share the answer, but a grant may have ended since.
+			now := *st
+			now.Grants = s.cfg.Timed()
+			return wire.Response{Status: &now}
 		}
 		return wire.Response{Status: s.status(context.Background(), false)}
 	case "sign":
@@ -357,6 +360,7 @@ func (s *Server) status(ctx context.Context, check bool) *wire.Status {
 	}
 	st.AWS = s.awsStatus(ctx, check, &asks)
 	st.Policy = opChanges(cfg.Allow(), cfg.Deny())
+	st.Grants = cfg.Timed()
 	for _, r := range cfg.Repos() {
 		e := r.Match
 		if r.Access == "read" {
