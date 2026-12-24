@@ -122,7 +122,7 @@ func anonymousRead(path string, repo *gitref.Repo, why string) AnonymousRead {
 
 // reads are the repo paths agents may GET, under /repos/{owner}/{repo}. #
 // is a number, * one name, and ** the rest of the path. Everything else,
-// including secrets, variables, hooks, keys, alerts, and settings, is
+// including secrets, variables, hooks, keys, and alerts, is
 // refused, and so is anything GitHub adds later. Literal segments match
 // exactly, so a case variant GitHub might route the same way is refused.
 var reads = []string{
@@ -145,6 +145,10 @@ var reads = []string{
 	"actions/jobs/#", "actions/jobs/#/logs", "actions/artifacts", "actions/artifacts/#", "actions/artifacts/#/zip",
 	"actions/workflows", "actions/workflows/*", "actions/workflows/*/runs",
 	"releases", "releases/latest", "releases/#", "releases/tags/**",
+	// Why GitHub would refuse a push or a merge.
+	"rulesets", "rulesets/#", "rules/branches/**", "codeowners/errors", "interaction-limits",
+	// Whether alerts are on, not what they found.
+	"vulnerability-alerts",
 }
 
 // checkBuiltinRead refuses reads that match a pattern in reads but could reach
@@ -272,8 +276,8 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 	base := "/repos/" + repo.Owner + "/" + repo.Name
 
 	if method == "GET" {
-		if floored(rest) {
-			return nil, errorf("hallpass never allows reading %s: no policy opens secrets, settings, keys, hooks, or security findings", pattern(rest))
+		if harm := floored(rest); harm != "" {
+			return nil, errorf("hallpass never allows reading %s: %s", pattern(rest), harm)
 		}
 		builtin := anyMatch(rest, reads)
 		on, from := g.readOn(repo, rest, builtin)
@@ -299,20 +303,16 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 			if err := checkBuiltinRead(rest, query); err != nil {
 				return nil, err
 			}
+			if match(rest, "codeowners/errors") {
+				if from := g.deniesContents(repo); from != "" {
+					return nil, errorf("CODEOWNERS errors quote the file, and the policy for %s denies reading some files in %s", from, repo)
+				}
+			}
 			up.Follow = match(rest, "actions/runs/#/logs") || match(rest, "actions/runs/#/attempts/#/logs") ||
 				match(rest, "actions/jobs/#/logs") || match(rest, "actions/artifacts/#/zip")
 		}
 		if !up.Follow && !slices.ContainsFunc(unstripped, func(p string) bool { return match(rest, p) }) {
-			// A private repo object carries a temporary clone credential,
-			// at the top of /repos/o/r and nested in parent, source, and
-			// PRs' base.repo and head.repo.
-			up.Strip = []string{"temp_clone_token"}
-			if len(rest) > 0 && rest[0] == "deployments" {
-				up.Strip = append(up.Strip, "payload")
-			}
-			if reviewRequirements(rest) {
-				up.Strip = append(up.Strip, "bypass_pull_request_allowances", "dismissal_restrictions")
-			}
+			up.Strip = stripped(rest)
 		}
 		if from == "default" {
 			if err := g.denyFiles(repo, rest, &up); err != nil {

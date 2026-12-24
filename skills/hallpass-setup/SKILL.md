@@ -164,8 +164,7 @@ Settle with the user, for each operation they want:
 - **Issue triage.** Ask whether agents may edit other authors' issues,
   define labels, or manage milestones. Each has its own grant.
 - **Reads beyond the defaults.** Agents debugging deploys or CI may need
-  `read:environments`, `read:actions/variables`, or
-  `read:rulesets`. These are reads, so the risk is what they reveal.
+  `read:environments` or `read:actions/variables`. These are reads, so the risk is what they reveal.
   Actions logs are on by default, and can show secrets that masking missed.
 
 Then give the user one `sudo /opt/hallpass/bin/hallpass policy allow ...`

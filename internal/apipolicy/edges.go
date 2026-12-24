@@ -187,6 +187,12 @@ var sameRepo = edgeSet(`
 	DeploymentRequest.environment DeploymentReview.environments
 
 	Release.reactionGroups Release.reactions Release.releaseAssets
+
+	Repository.rulesets Repository.ruleset Ref.rules Ref.refUpdateRule
+	RepositoryRuleset.rules RepositoryRuleset.conditions RepositoryRule.repositoryRuleset
+	RepositoryRule.parameters RepositoryRuleConditions.refName
+	RequiredStatusChecksParameters.requiredStatusChecks
+	Repository.codeowners RepositoryCodeowners.errors Repository.interactionAbility
 `)
 
 // linked lists edges that may lead outside the parent's repo: to an account,
@@ -247,6 +253,8 @@ var filesTypes = map[string]bool{
 	"Blob": true, "Tree": true, "TreeEntry": true, "Blame": true, "Submodule": true,
 	"ContributingGuidelines": true, "IssueTemplate": true, "PullRequestTemplate": true,
 	"CodeOfConduct": true,
+	// Each error quotes the line it's on.
+	"RepositoryCodeownersError": true,
 }
 
 // identityScalars are what a read may see of an object that may be outside
@@ -301,43 +309,33 @@ var identityFields = map[string]bool{
 	"ProjectV2ItemFieldSingleSelectValue.optionId": true,
 }
 
-// settingsTypes are objects that hold a repo's settings or its security
-// findings: rulesets and the rules they apply to a ref, branch protection's
-// allowances, deploy keys, and Dependabot alerts. No read may reach one,
-// by any field that leads to it or by a fragment that names it, and no
-// field: grant opens one. deniedFields closes the fields of Repository
-// that lead here, but other objects do too, like Ref.rules and
-// Ref.refUpdateRule, and a type with no repository field would otherwise
-// get the full view.
+// closedTypes are objects no read may reach, by any field that leads to one or
+// by a fragment that names it, and no field: grant opens, with the harm in
+// each. A type with no repository field would otherwise get the full view.
 //
-// BranchProtectionRule exposes only the check and review requirements
-// in identityFields. CheckField keeps grants from opening the rest.
-var settingsTypes = map[string]bool{
-	"RepositoryRule": true, "RepositoryRuleset": true, "RepositoryRulesetBypassActor": true,
-	"RepositoryRuleConditions": true, "RefUpdateRule": true,
-	"BranchProtectionRuleConflict": true, "PushAllowance": true, "ReviewDismissalAllowance": true,
-	"BypassPullRequestAllowance": true, "BypassForcePushAllowance": true,
-	"DeploymentProtectionRule": true, "DeployKey": true,
-	"RepositoryVulnerabilityAlert": true,
+// BranchProtectionRule exposes only the check and review requirements in
+// identityFields. CheckField keeps grants from opening the rest.
+var closedTypes = map[string]string{
+	"RepositoryRulesetBypassActor": harmBypass, "PushAllowance": harmBypass,
+	"ReviewDismissalAllowance": harmBypass, "BypassPullRequestAllowance": harmBypass,
+	"BypassForcePushAllowance": harmBypass, "BranchProtectionRuleConflict": harmBypass,
+	// Who must approve a deploy.
+	"DeploymentProtectionRule":     harmBypass,
+	"RepositoryVulnerabilityAlert": harmFindings,
+	// REST's read:keys can open these.
+	"DeployKey": "it names the machines that hold a key to the repo",
 }
 
-// deniedFields are fields agents can't read even in an allowed repo.
-var deniedFields = map[string]bool{
-	// A temporary credential for cloning the private repo.
-	"Repository.tempCloneToken": true,
+// deniedFields are fields agents can't read even in an allowed repo, with the
+// harm in each.
+var deniedFields = map[string]string{
+	// For cloning the private repo.
+	"Repository.tempCloneToken": harmLogin,
 	// Whatever a deploy tool put there. REST answers have it removed.
-	"Deployment.payload": true,
-	// Settings, which the README says agents can't read.
-	"Repository.deployKeys":            true,
-	"Repository.rulesets":              true,
-	"Repository.ruleset":               true,
-	"Repository.codeowners":            true,
-	"Repository.interactionAbility":    true,
-	"Repository.branchProtectionRules": true,
-	// REST's read floor has properties, and environments' protection
-	// rules are settings. Many types lead to an environment, so the rules
-	// are denied on Environment itself.
-	"Repository.repositoryCustomPropertyValue":  true,
-	"Repository.repositoryCustomPropertyValues": true,
-	"Environment.protectionRules":               true,
+	"Deployment.payload":               harmLogin,
+	"Repository.deployKeys":            "it names the machines that hold a key to the repo",
+	"Repository.branchProtectionRules": harmBypass,
+	// Many types lead to an environment, so the rules are denied on
+	// Environment itself.
+	"Environment.protectionRules": harmBypass,
 }

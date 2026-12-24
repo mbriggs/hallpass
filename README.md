@@ -100,10 +100,12 @@ It prevents these:
   and `login` and `install-pat` refuse tokens with `workflow` scope.
 - **Settings, secrets, and admin.** The broker refuses repo settings,
   changes to branch protection, hooks, deploy keys, secrets and their names, release
-  changes, and deletes, and no policy can allow them. It also refuses
+  changes, and deletes, and no policy can allow them. Agents can read the
+  rulesets and required checks that would stop a push or a merge, but not who
+  can bypass them. It also refuses
   anything outside an allowed repo's API, such as creating a repo or a gist
-  on your account. It refuses reading rulesets and Actions variables unless
-  the policy allows it. Any request not on its lists never goes with the
+  on your account. It refuses reading Actions variables unless the policy allows
+  it. Any request not on its lists never goes with the
   token, including whatever GitHub adds later. A read among those goes
   without it, so GitHub shows only public data; see
   [Reads without the token](#reads-without-the-token).
@@ -310,7 +312,7 @@ remove it.
   including one branch protection requires.
 - `issue.edit-others` extends `issue.edit` to issues anyone opened. PRs
   and comments still require your authorship. `label.create` lets agents
-  define labels. Applying them needs `labels`. `milestones` lets agents
+  define labels, which can start a workflow. Applying them needs `labels`. `milestones` lets agents
   create, edit, and close milestones.
 - `push.mine` lets agents extend a branch of an open PR you authored
   in the same repository. The broker checks the head repo, branch and
@@ -406,7 +408,7 @@ Two more kinds of name open or close reads that the built-in tables don't
 cover, with the same `allow`, `deny`, and `reset`, and no rebuild:
 
 ```sh
-sudo /opt/hallpass/bin/hallpass policy allow read:rulesets --repo acme/widgets
+sudo /opt/hallpass/bin/hallpass policy allow read:environments --repo acme/widgets
 sudo /opt/hallpass/bin/hallpass policy deny read:actions/runs/#/logs --repo acme/secret
 sudo /opt/hallpass/bin/hallpass policy allow field:Repository.hasProjectsEnabled
 ```
@@ -422,7 +424,7 @@ sudo /opt/hallpass/bin/hallpass policy allow field:Repository.hasProjectsEnabled
 A refusal that one of these would fix names it:
 
 ```text
-hallpass: hallpass doesn't allow reading repos/{repo}/rulesets in acme/widgets. Reads are limited to code, PRs, issues, checks, and Actions runs. To allow it: sudo /opt/hallpass/bin/hallpass policy allow read:rulesets --repo acme/widgets
+hallpass: hallpass doesn't allow reading repos/{repo}/environments in acme/widgets. Reads are limited to code, PRs, issues, checks, and Actions runs. To allow it: sudo /opt/hallpass/bin/hallpass policy allow read:environments --repo acme/widgets
 ```
 
 Agents can read reactions, deployment history and statuses, and the
@@ -449,15 +451,27 @@ can't tell which file they'd show: code search, files over GraphQL, blobs,
 READMEs, comparisons, and the patches in a commit or a PR. It doesn't change
 what git can fetch.
 
-No name adds a write, and none opens secrets and their names, Actions
-permissions and runners, environment secrets and variables, branch
-protection, Dependabot, Codespaces, hooks, deploy keys, invitations,
-security findings, or `Repository.tempCloneToken`. Rulesets
-(`read:rulesets`) and Actions variables (`read:actions/variables`) are
-off by default, and a policy can open them. Those names open REST routes.
-Over GraphQL, agents can't read rulesets, the rules that apply to a ref,
-branch protection beyond required checks and reviews, deploy keys, or
-Dependabot alerts, and no `field:` name opens them.
+No name adds a write. These reads stay closed whatever the policy says, and
+the refusal gives the reason:
+
+| Read | What an agent working against you could do with it |
+| --- | --- |
+| Secrets' names, Codespaces, Actions OIDC settings | See what a workflow could be made to give up |
+| Dependabot, code scanning, secret scanning, advisories | Find holes that aren't fixed yet |
+| Hooks | Use the password many webhook URLs carry |
+| Who can bypass a ruleset or branch protection, or approve a deploy | Pick whose account to go after |
+| Invitations | Collect email addresses |
+| `Repository.tempCloneToken`, deployment payloads | Use the credential in them |
+
+These are off by default, and a policy can open them over REST: Actions
+variables, runners, and permissions, environments and their variables,
+deploy keys (the public halves), autolinks, and custom properties. They show
+internal names and URLs. Over GraphQL, agents can read rulesets and the rules
+that apply to a ref, but of branch protection only the required checks and
+reviews.
+
+A new block needs a harm like these. If an agent could do nothing with
+something, hallpass allows it.
 
 The broker checks each client's uid against `uids` in the config, from the
 kernel's peer credentials. The git config applies to everyone on the machine,
