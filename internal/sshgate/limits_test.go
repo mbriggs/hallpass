@@ -95,6 +95,27 @@ func TestGateCutsSilentClient(t *testing.T) {
 	}
 }
 
+// Sending the header a byte at a time doesn't buy a client more time.
+func TestGateCutsTricklingHeader(t *testing.T) {
+	dial := serveLimited(t, 4, 300*time.Millisecond)
+	c := dial()
+	go func() {
+		for range 100 {
+			if _, err := c.Write([]byte(" ")); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	if got := stderr(t, c); !strings.Contains(got, "malformed request") {
+		t.Errorf("trickling client got %q", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("trickling client held for %v", d)
+	}
+}
+
 // The copy of GitHub's push answer that the broker keeps stops at its cap,
 // and the writes past it still count as written.
 func TestReportCaptureStopsAtMax(t *testing.T) {

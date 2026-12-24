@@ -28,7 +28,7 @@ func TestHoldsRateReserve(t *testing.T) {
 		{"search", 0, future, 200},
 		{"core", rateReserve, future, 200},
 		{"core", 0, past, 200},
-		{"core", rateReserve - 1, future, 429},
+		{"core", rateReserve - 1, future.Add(time.Second), 429},
 	}
 	var n atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,5 +54,37 @@ func TestHoldsRateReserve(t *testing.T) {
 		if got := get(); got != s.want {
 			t.Errorf("after %d %s requests left: %d, want %d", s.remaining, s.resource, got, s.want)
 		}
+	}
+}
+
+// GitHub limits REST and GraphQL apart, so plenty of one says nothing about
+// the other, and a late answer doesn't raise the count.
+func TestRateLimitsAreApart(t *testing.T) {
+	t.Parallel()
+	s := mustServer(t, Options{Config: &config.Config{}})
+	reset := time.Now().Add(time.Hour)
+	note := func(res string, left int, reset time.Time) {
+		h := http.Header{}
+		h.Set("X-RateLimit-Resource", res)
+		h.Set("X-RateLimit-Remaining", strconv.Itoa(left))
+		h.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		s.noteRate(&http.Response{Header: h})
+	}
+	note(graphqlLimit, rateReserve-1, reset)
+	note(coreLimit, 5000, reset)
+	if !s.rateLow(graphqlLimit) || s.rateLow(coreLimit) {
+		t.Errorf("graphql low %v, core low %v; want true, false", s.rateLow(graphqlLimit), s.rateLow(coreLimit))
+	}
+	note(graphqlLimit, rateReserve+5, reset)
+	if !s.rateLow(graphqlLimit) {
+		t.Error("an answer that arrived late raised the count")
+	}
+	note(graphqlLimit, 5000, reset.Add(-time.Hour))
+	if !s.rateLow(graphqlLimit) {
+		t.Error("an answer from the hour before raised the count")
+	}
+	note(graphqlLimit, 5000, reset.Add(time.Hour))
+	if s.rateLow(graphqlLimit) {
+		t.Error("a new hour didn't bring the limit back")
 	}
 }

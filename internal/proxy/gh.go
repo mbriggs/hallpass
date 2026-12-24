@@ -5,27 +5,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mbriggs/hallpass/internal/admit"
 	"github.com/mbriggs/hallpass/internal/apipolicy"
 	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/op"
 )
 
-// rateReserve is how many API requests an hour hallpass leaves for the user's
-// own use of the token's account.
-const rateReserve = 1000
+// maxConns bounds gh's connections. Each gh process opens its own, and one
+// command rarely needs more than a few.
+const maxConns = 128
 
 // ServeGH serves gh's plain HTTP on ln.
 func (s *Server) ServeGH(ln net.Listener) error {
+	ln = admit.Limit(ln, "gh", maxConns, s.log, func(c net.Conn) {
+		const msg = `{"message":"hallpass: the broker is handling too many gh connections; try again"}`
+		_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
+	})
 	err := s.httpServer(http.HandlerFunc(s.serveGH)).Serve(ln)
 	if errors.Is(err, net.ErrClosed) {
 		return nil
@@ -33,12 +38,28 @@ func (s *Server) ServeGH(ln net.Listener) error {
 	return err
 }
 
-func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveGH(rw http.ResponseWriter, r *http.Request) {
+	w := newPatient(rw, s.writeWait)
+	defer w.extend()
 	p := peerFrom(r.Context())
 	log := s.log.With("via", "gh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
 	graphql := r.Method == http.MethodPost && r.RequestURI == "/graphql"
+	limit := coreLimit
+	if graphql {
+		limit = graphqlLimit
+	}
+	// The server reads what's left of a body after the handler returns, so
+	// the deadline is set before anything can refuse, and is lifted only once
+	// the whole body is in. It covers the body alone: a server-wide
+	// ReadTimeout would also cancel long log and artifact downloads.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(s.bodyWait))
+	bodyIn := false
 	refuse := func(status int, msg string) {
 		log.Warn("refused", "reason", msg)
+		if !bodyIn {
+			w.Header().Set("Connection", "close")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if graphql {
 			// gh prints GraphQL errors as "GraphQL: <message>".
@@ -52,9 +73,6 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case !s.permitted(p):
-		// Close the connection, so another user on the machine can't
-		// keep connections open on the broker.
-		w.Header().Set("Connection", "close")
 		refuse(http.StatusForbidden, "this uid may not use hallpass")
 		return
 	case r.Host != "api.github.com":
@@ -68,28 +86,27 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 		case !s.hasToken():
 			refuse(http.StatusServiceUnavailable, "this machine has no GitHub token. Get one: sudo /opt/hallpass/bin/hallpass login")
 			return false
-		case s.rateLow():
+		case s.rateLow(limit):
 			refuse(http.StatusTooManyRequests, "the token's account is close to GitHub's hourly rate limit, so hallpass is holding the rest for you")
 			return false
 		}
 		return true
 	}
-	// Only the body read gets a deadline. A server-wide ReadTimeout would
-	// also cancel long log and artifact downloads.
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(s.bodyWait))
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20+1))
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		// Close, rather than wait for the rest of a body that isn't coming.
-		w.Header().Set("Connection", "close")
 		refuse(http.StatusRequestTimeout, "the request body didn't arrive in time")
 		return
 	}
-	_ = rc.SetReadDeadline(time.Time{})
-	if err != nil || len(body) > 4<<20 {
+	if err != nil {
+		refuse(http.StatusBadRequest, "couldn't read the request body: "+err.Error())
+		return
+	}
+	if len(body) > 4<<20 {
 		refuse(http.StatusRequestEntityTooLarge, "request body is too large")
 		return
 	}
+	bodyIn = true
+	_ = rc.SetReadDeadline(time.Time{})
 
 	var path string
 	var repo *gitref.Repo
@@ -488,6 +505,7 @@ func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err 
 		return false, false, err
 	}
 	defer resp.Body.Close()
+	s.noteRate(resp)
 	if resp.StatusCode != http.StatusOK {
 		return false, false, errors.New("GitHub answered " + resp.Status)
 	}
@@ -539,23 +557,4 @@ func (s *Server) followStorage(ctx context.Context, loc string) (*http.Response,
 	req.Header.Set("User-Agent", "hallpass")
 	// A separate client, so the token can't follow.
 	return s.storage.Do(req)
-}
-
-func (s *Server) noteRate(resp *http.Response) {
-	rem, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining"))
-	// Searches have limits of their own, of 30 and 10 a minute, that say
-	// nothing about the hourly one.
-	if res := resp.Header.Get("X-RateLimit-Resource"); err != nil || res == "search" || res == "code_search" {
-		return
-	}
-	reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
-	s.mu.Lock()
-	s.rateRemaining, s.rateReset = rem, time.Unix(reset, 0)
-	s.mu.Unlock()
-}
-
-func (s *Server) rateLow() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.rateReset.IsZero() && time.Now().Before(s.rateReset) && s.rateRemaining < rateReserve
 }

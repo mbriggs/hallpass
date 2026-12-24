@@ -33,6 +33,7 @@ func (s *Server) OwnPR(ctx context.Context, repo gitref.Repo, branch, tip string
 		return false
 	}
 	defer resp.Body.Close()
+	s.noteRate(resp)
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}

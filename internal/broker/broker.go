@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mbriggs/hallpass/internal/admit"
 	"github.com/mbriggs/hallpass/internal/awssts"
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/github"
@@ -138,7 +139,13 @@ type Server struct {
 	sshCheck func() (login, addr string, err error)
 	version  string
 	binary   string
+
+	checks checker
 }
+
+// maxConns bounds the control socket's connections. git opens one for each
+// commit it signs.
+const maxConns = 64
 
 // NewServer constructs a control-socket server from opts.
 func NewServer(opts Options) (*Server, error) {
@@ -167,6 +174,7 @@ func NewServer(opts Options) (*Server, error) {
 		sshCheck: opts.SSHCheck,
 		version:  opts.Version,
 		binary:   opts.Binary,
+		checks:   checker{waits: make(chan struct{}, maxCheckWaits)},
 	}, nil
 }
 
@@ -186,16 +194,15 @@ func (s *Server) token() string {
 }
 
 func (s *Server) Serve(ln net.Listener) error {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
-		}
-		go s.handle(conn)
-	}
+	ln = admit.Limit(ln, "hallpass", maxConns, s.log, func(c net.Conn) {
+		answer(c, wire.Response{Error: "the broker is handling too many requests; try again"})
+	})
+	return admit.Serve(ln, s.handle)
+}
+
+func answer(conn net.Conn, resp wire.Response) {
+	b, _ := json.Marshal(resp)
+	_, _ = conn.Write(append(b, '\n'))
 }
 
 // Permitted reports whether the peer may use the broker at all.
@@ -210,8 +217,9 @@ func (s *Server) handle(conn net.Conn) {
 	log := s.log.With("uid", p.UID, "pid", p.PID, "procs", p.Procs)
 
 	resp := s.respond(conn, p, log)
-	b, _ := json.Marshal(resp)
-	_, _ = conn.Write(append(b, '\n'))
+	// A status check can outlast the deadline the request had.
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	answer(conn, resp)
 }
 
 func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) wire.Response {
@@ -244,7 +252,14 @@ func (s *Server) respond(conn net.Conn, p peer.Peer, log *slog.Logger) wire.Resp
 		return wire.Response{Refusals: s.refusals()}
 	case "status":
 		log.Info("allowed", "op", "status", "check", req.Check)
-		return wire.Response{Status: s.status(req.Check)}
+		if req.Check {
+			st, err := s.checks.get(s.now, checkWait, func(ctx context.Context) *wire.Status { return s.status(ctx, true) })
+			if err != nil {
+				return refuse(err.Error())
+			}
+			return wire.Response{Status: st}
+		}
+		return wire.Response{Status: s.status(context.Background(), false)}
 	case "sign":
 		return s.sign(req.Data, log)
 	case "aws-cred":
@@ -271,37 +286,45 @@ func (s *Server) sign(data []byte, log *slog.Logger) wire.Response {
 	return wire.Response{Signature: string(sig)}
 }
 
-func (s *Server) status(check bool) *wire.Status {
+// status reports the broker's credentials and policy. With check, it also
+// asks GitHub and AWS whether they take the credentials, all at once, until
+// ctx ends.
+func (s *Server) status(ctx context.Context, check bool) *wire.Status {
 	cfg := s.cfg
 	st := &wire.Status{Checked: check, Version: s.version, Binary: s.binary}
+	var asks sync.WaitGroup
+	defer asks.Wait()
 	if t := cfg.Token(); t != nil {
 		st.Token = &wire.CredStatus{Problem: s.creds.Problems["token"], Login: t.Login, Source: t.Source, Created: t.Created, Expires: t.Expires}
 		if tok := s.token(); check && tok != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			info, err := github.CheckToken(ctx, s.http, cfg.API(), tok)
-			switch {
-			case err != nil:
-				st.Token.CheckError = err.Error()
-			case !slices.Equal(info.Scopes, []string{"repo"}):
-				st.Token.CheckError = fmt.Sprintf("the token's scopes are %v; hallpass needs exactly [repo]", info.Scopes)
-			}
+			asks.Go(func() {
+				info, err := github.CheckToken(ctx, s.http, cfg.API(), tok)
+				switch {
+				case err != nil:
+					st.Token.CheckError = err.Error()
+				case !slices.Equal(info.Scopes, []string{"repo"}):
+					st.Token.CheckError = fmt.Sprintf("the token's scopes are %v; hallpass needs exactly [repo]", info.Scopes)
+				}
+			})
 		}
 	}
 	if k := cfg.SSH(); k != nil {
 		st.SSH = &wire.CredStatus{Problem: s.creds.Problems["ssh"], Public: k.Public}
 		if check && s.sshCheck != nil {
-			if login, addr, err := s.sshCheck(); err != nil {
-				st.SSH.CheckError = err.Error()
-			} else {
+			asks.Go(func() {
+				login, addr, err := s.checkSSH(ctx)
+				if err != nil {
+					st.SSH.CheckError = err.Error()
+					return
+				}
 				st.SSH.Login, st.SSH.Addr = login, addr
-			}
+			})
 		}
 	}
 	if k := cfg.Signing(); k != nil {
 		st.Signing = &wire.CredStatus{Problem: s.creds.Problems["signing"], Public: k.Public}
 	}
-	st.AWS = s.awsStatus(check)
+	st.AWS = s.awsStatus(ctx, check, &asks)
 	st.Policy = opChanges(cfg.Allow(), cfg.Deny())
 	for _, r := range cfg.Repos() {
 		e := r.Match
@@ -314,6 +337,26 @@ func (s *Server) status(check bool) *wire.Status {
 		st.Repos = append(st.Repos, e)
 	}
 	return st
+}
+
+// checkSSH asks GitHub about the SSH key, and stops waiting when ctx ends. The
+// probe goes on after that until its own dial and idle limits end it.
+func (s *Server) checkSSH(ctx context.Context) (login, addr string, err error) {
+	type answer struct {
+		login, addr string
+		err         error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		login, addr, err := s.sshCheck()
+		got <- answer{login, addr, err}
+	}()
+	select {
+	case a := <-got:
+		return a.login, a.addr, a.err
+	case <-ctx.Done():
+		return "", "", errors.New("GitHub took too long to answer over SSH")
+	}
 }
 
 // opChanges summarizes a layer's allow and deny lists, like

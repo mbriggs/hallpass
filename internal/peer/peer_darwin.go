@@ -8,7 +8,7 @@ import (
 )
 
 func Of(conn net.Conn) Peer {
-	uc, ok := conn.(*net.UnixConn)
+	uc, ok := accepted(conn).(*net.UnixConn)
 	if !ok {
 		return Peer{}
 	}

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +52,42 @@ func TestBodyThatNeverArrives(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestTimeout {
 		t.Errorf("status %d, want 408", resp.StatusCode)
+	}
+}
+
+// A refusal that comes before the body has all arrived ends the connection
+// too, instead of waiting for the rest of it.
+func TestRefusedBeforeTheBodyEnds(t *testing.T) {
+	t.Parallel()
+	sock := filepath.Join(t.TempDir(), "gh.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	srv := mustServer(t, Options{
+		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}},
+		Token:     []byte(testToken),
+		Log:       slog.New(slog.DiscardHandler),
+		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
+		BodyWait:  500 * time.Millisecond,
+	})
+	go srv.ServeGH(ln)
+	big := strings.Repeat("x", 4<<20+1)
+	for name, req := range map[string]string{
+		"wrong host": "POST /x HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+		"too large":  "POST /x HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n400001\r\n" + big + "\r\n",
+	} {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(c, req)
+		if _, err := io.Copy(io.Discard, c); err != nil && !errors.Is(err, syscall.ECONNRESET) {
+			t.Errorf("%s: the broker kept the connection: %v", name, err)
+		}
 	}
 }
 

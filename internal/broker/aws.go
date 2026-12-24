@@ -111,19 +111,22 @@ func (s *Server) awsCred(profile string, log *slog.Logger) wire.Response {
 	}
 }
 
-func (s *Server) awsStatus(check bool) []wire.AWSProfileStatus {
+// awsStatus lists the AWS profiles. With check, it tries each through asks,
+// which the caller waits for.
+func (s *Server) awsStatus(ctx context.Context, check bool, asks *sync.WaitGroup) []wire.AWSProfileStatus {
 	profiles := s.cfg.AWSProfiles()
 	if len(profiles) == 0 {
 		return nil
 	}
-	out := make([]wire.AWSProfileStatus, 0, len(profiles))
-	for _, p := range profiles {
+	out := make([]wire.AWSProfileStatus, len(profiles))
+	for i, p := range profiles {
 		dur, err := p.EffectiveDuration()
 		durStr := p.Duration
 		if err == nil {
 			durStr = dur.String()
 		}
-		st := wire.AWSProfileStatus{
+		st := &out[i]
+		*st = wire.AWSProfileStatus{
 			Name:     p.Name,
 			RoleARN:  p.RoleARN,
 			Region:   p.Region,
@@ -131,17 +134,16 @@ func (s *Server) awsStatus(check bool) []wire.AWSProfileStatus {
 			Problem:  s.awsProblem(p.Name),
 		}
 		if check && st.Problem == "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			sess, err := s.assumeRoleNow(ctx, p)
-			cancel()
-			if err != nil {
-				st.CheckError = err.Error()
-			} else {
+			asks.Go(func() {
+				sess, err := s.assumeRoleNow(ctx, p)
+				if err != nil {
+					st.CheckError = err.Error()
+					return
+				}
 				st.AssumedARN = sess.AssumedRoleARN
 				sess.Close()
-			}
+			})
 		}
-		out = append(out, st)
 	}
 	return out
 }
