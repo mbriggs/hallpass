@@ -57,6 +57,12 @@ name and what's in effect, and the user can allow any of them for this repo:
 sudo /opt/hallpass/bin/hallpass policy allow OP... --repo OWNER/REPO
 ```
 
+For something they need once, offer one that ends by itself:
+
+```sh
+sudo /opt/hallpass/bin/hallpass grant OWNER/REPO OP... --for 2h
+```
+
 Tag pushes, the branches `protected_branches` names in
 `/etc/hallpass/hallpass.toml`, and workflow edits stay refused whatever the
 policy says. Agents update only branches they created, unless `push.mine` or

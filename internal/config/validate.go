@@ -98,7 +98,10 @@ func (c *Config) Validate() error {
 	if err := validateAWSProfiles(c.AWS); err != nil {
 		return err
 	}
-	return c.validateProfiles()
+	if err := c.validateProfiles(); err != nil {
+		return err
+	}
+	return c.validateTimed()
 }
 
 // checkBranches refuses protected branches the push check can't match,

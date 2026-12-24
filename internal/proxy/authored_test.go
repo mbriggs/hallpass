@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/gitref"
+	"github.com/mbriggs/hallpass/internal/peer"
 )
 
 // GitHub serves PRs on the issues routes too, so editing one there needs
@@ -105,5 +108,42 @@ func TestOwnPR(t *testing.T) {
 		if got != (replace == "") {
 			t.Error(replace, got)
 		}
+	}
+}
+
+// A grant that ends while GitHub says who wrote an issue doesn't cover the
+// edit after it.
+func TestGrantEndsMidWrite(t *testing.T) {
+	t.Parallel()
+	expires := time.Now().Add(1500 * time.Millisecond)
+	var asked, edited atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPatch {
+			edited.Store(true)
+		} else {
+			asked.Store(true)
+			time.Sleep(time.Until(expires) + 50*time.Millisecond)
+		}
+		io.WriteString(w, `{"number":9,"user":{"login":"someoneelse"}}`)
+	}))
+	t.Cleanup(up.Close)
+	client := serveGH(t, "unix", mustServer(t, Options{
+		Config: &config.Config{
+			Token: &config.Token{Login: "mbriggs"}, APIURL: up.URL,
+			Repos: []config.Repo{{Match: "acme/widgets"}},
+			Timed: []config.TimedGrant{{Repo: "acme/widgets", Allow: []config.Grant{"issue.edit-others"}, Expires: expires}},
+		},
+		Token:     []byte(testToken),
+		Permitted: func(peer.Peer) bool { return true },
+	}))
+	req, _ := http.NewRequest(http.MethodPatch, "http://api.github.com/repos/acme/widgets/issues/9", strings.NewReader(`{"title":"changed"}`))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !asked.Load() || edited.Load() {
+		t.Errorf("status %d, asked %v, edited %v", resp.StatusCode, asked.Load(), edited.Load())
 	}
 }

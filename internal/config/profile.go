@@ -116,6 +116,7 @@ func (c *Config) ForProfile(name string) (*Config, error) {
 			out.Deny = append(out.Deny, g)
 		}
 	}
+	out.Timed = c.Timed
 	out.Token, out.SSH = c.Token, c.SSH
 	if p.Signing {
 		out.Signing = c.Signing

@@ -32,6 +32,9 @@ type Grants struct {
 type ReadLayer struct {
 	From        string
 	Allow, Deny []string
+	// Temporary is a grant that ends by itself. It comes before the lists the
+	// user wrote, so it can't open a way around a deny in one.
+	Temporary bool
 }
 
 // fieldOn reports whether an identity read may see key, and whether the
@@ -45,21 +48,22 @@ func (g *Grants) fieldOn(key string) (on, set bool) {
 }
 
 // readOn reports whether the config's layers decide a GET of rest in repo,
-// starting from the built-in verdict. from names the deciding layer.
-func (g *Grants) readOn(repo gitref.Repo, rest []string, builtin bool) (on bool, from string) {
+// starting from the built-in verdict. from names the deciding layer,
+// and chosen reports whether that's a list the user wrote.
+func (g *Grants) readOn(repo gitref.Repo, rest []string, builtin bool) (on bool, from string, chosen bool) {
 	on, from = builtin, "default"
 	if g == nil || g.Reads == nil {
-		return on, from
+		return on, from, false
 	}
 	for _, l := range g.Reads(repo) {
 		switch {
 		case anyMatch(rest, l.Deny):
-			on, from = false, l.From
+			on, from, chosen = false, l.From, !l.Temporary
 		case anyMatch(rest, l.Allow):
-			on, from = true, l.From
+			on, from, chosen = true, l.From, !l.Temporary
 		}
 	}
-	return on, from
+	return on, from, chosen
 }
 
 func anyMatch(rest []string, pats []string) bool {

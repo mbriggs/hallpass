@@ -280,7 +280,7 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 			return nil, errorf("hallpass never allows reading %s: %s", pattern(rest), harm)
 		}
 		builtin := anyMatch(rest, reads)
-		on, from := g.readOn(repo, rest, builtin)
+		on, from, chosen := g.readOn(repo, rest, builtin)
 		if !on {
 			p := readPattern(rest)
 			msg := "hallpass doesn't allow reading " + pattern(rest)
@@ -314,7 +314,7 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 		if !up.Follow && !slices.ContainsFunc(unstripped, func(p string) bool { return match(rest, p) }) {
 			up.Strip = stripped(rest)
 		}
-		if from == "default" {
+		if !chosen {
 			if err := g.denyFiles(repo, rest, &up); err != nil {
 				return nil, err
 			}

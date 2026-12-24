@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mbriggs/hallpass/internal/apipolicy"
 	"github.com/mbriggs/hallpass/internal/gitref"
@@ -15,6 +16,8 @@ import (
 // Snapshot accessors affect its policy decisions.
 type Snapshot struct {
 	profile string
+	timed   map[string][]compiledGrant
+	now     func() time.Time
 	// base is the top level, for a profile's snapshot.
 	base              *Snapshot
 	uids              []uint32
@@ -40,9 +43,12 @@ type Snapshot struct {
 }
 
 type compiledRepo struct {
-	rule  Rule
-	anon  bool
-	reads []apipolicy.ReadLayer
+	rule Rule
+	// denied are the operations the user's lists turn off, which a
+	// temporary grant can't turn on.
+	denied op.Set
+	anon   bool
+	reads  []apipolicy.ReadLayer
 }
 
 // Snapshot compiles c into an immutable runtime policy snapshot.
@@ -52,6 +58,8 @@ func (c *Config) Snapshot() *Snapshot {
 	}
 	s := &Snapshot{
 		profile:           c.profile,
+		timed:             compileTimed(c),
+		now:               time.Now,
 		uids:              slices.Clone(c.UIDs),
 		protectedBranches: slices.Clone(c.ProtectedBranches),
 		api:               c.API(),
@@ -83,7 +91,7 @@ func (c *Config) Snapshot() *Snapshot {
 		s.signing = &k
 	}
 
-	globalOps := opsFromDecisions(c.decide(nil, nil))
+	globalOps := opsFromDecisions(c.decide(nil, nil, nil))
 	s.globalAnon = globalOps.Has(op.Anonymous)
 	globalRead := readLayer("global", s.allow, s.deny)
 	s.globalReads = []apipolicy.ReadLayer{globalRead}
@@ -106,19 +114,22 @@ func (c *Config) Snapshot() *Snapshot {
 	}
 
 	for owner, w := range wildRaw {
-		ops := opsFromDecisions(c.decide(w, nil))
+		ds := c.decide(w, nil, nil)
+		ops := opsFromDecisions(ds)
 		paths := concatStrings(globalPaths, w.ProtectedPaths)
 		s.wild[owner] = &compiledRepo{
-			rule:  Rule{Write: w.Access != "read", Ops: ops, Paths: paths},
-			anon:  ops.Has(op.Anonymous),
-			reads: []apipolicy.ReadLayer{globalRead, readLayer(w.Match, w.Allow, w.Deny)},
+			rule:   Rule{Write: w.Access != "read", Ops: ops, Paths: paths},
+			denied: deniedBy(ds),
+			anon:   ops.Has(op.Anonymous),
+			reads:  []apipolicy.ReadLayer{globalRead, readLayer(w.Match, w.Allow, w.Deny)},
 		}
 	}
 
 	for key, ex := range exactRaw {
 		owner, _, _ := strings.Cut(key, "/")
 		w := wildRaw[owner]
-		ops := opsFromDecisions(c.decide(w, ex))
+		ds := c.decide(w, ex, nil)
+		ops := opsFromDecisions(ds)
 		reads := []apipolicy.ReadLayer{globalRead}
 		paths := globalPaths
 		if w != nil {
@@ -128,9 +139,10 @@ func (c *Config) Snapshot() *Snapshot {
 		reads = append(reads, readLayer(ex.Match, ex.Allow, ex.Deny))
 		paths = concatStrings(paths, ex.ProtectedPaths)
 		s.exact[key] = &compiledRepo{
-			rule:  Rule{Write: ex.Access != "read", Ops: ops, Paths: paths},
-			anon:  ops.Has(op.Anonymous),
-			reads: reads,
+			rule:   Rule{Write: ex.Access != "read", Ops: ops, Paths: paths},
+			denied: deniedBy(ds),
+			anon:   ops.Has(op.Anonymous),
+			reads:  reads,
 		}
 	}
 
@@ -145,15 +157,20 @@ func (s *Snapshot) entry(repo gitref.Repo) *compiledRepo {
 	return s.wild[strings.ToLower(repo.Owner)]
 }
 
-// Allowed returns a copy of the pre-computed rule for repo, or false when unlisted.
+// Allowed returns the rule for repo now, with any temporary grant in force, or
+// false when unlisted.
 func (s *Snapshot) Allowed(repo gitref.Repo) (Rule, bool) {
 	e := s.entry(repo)
 	if e == nil {
 		return Rule{}, false
 	}
+	ops := e.rule.Ops
+	for _, g := range s.liveTimed(repo) {
+		ops |= g.ops &^ e.denied
+	}
 	return Rule{
 		Write: e.rule.Write,
-		Ops:   e.rule.Ops,
+		Ops:   ops,
 		Paths: append(s.basePaths(repo), e.rule.Paths...),
 	}, true
 }
@@ -186,7 +203,11 @@ func (s *Snapshot) Grants() *apipolicy.Grants {
 		Fields: maps.Clone(s.fields),
 		Reads: func(repo gitref.Repo) []apipolicy.ReadLayer {
 			if e := s.entry(repo); e != nil {
-				return cloneReadLayers(e.reads)
+				var timed []apipolicy.ReadLayer
+				for _, g := range s.liveTimed(repo) {
+					timed = append(timed, g.reads)
+				}
+				return cloneReadLayers(append(timed, e.reads...))
 			}
 			return cloneReadLayers(s.globalReads)
 		},
@@ -268,13 +289,25 @@ func opsFromDecisions(ds []Decision) op.Set {
 	return ops
 }
 
+// deniedBy is the operations a list the user wrote turns off.
+func deniedBy(ds []Decision) op.Set {
+	var ops op.Set
+	for _, d := range ds {
+		if !d.On && d.From != "default" {
+			ops = ops.With(d.Op)
+		}
+	}
+	return ops
+}
+
 func cloneReadLayers(layers []apipolicy.ReadLayer) []apipolicy.ReadLayer {
 	out := make([]apipolicy.ReadLayer, len(layers))
 	for i, l := range layers {
 		out[i] = apipolicy.ReadLayer{
-			From:  l.From,
-			Allow: slices.Clone(l.Allow),
-			Deny:  slices.Clone(l.Deny),
+			From:      l.From,
+			Allow:     slices.Clone(l.Allow),
+			Deny:      slices.Clone(l.Deny),
+			Temporary: l.Temporary,
 		}
 	}
 	return out

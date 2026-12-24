@@ -55,6 +55,8 @@ type Status struct {
 	Repos   []string           `json:"repos,omitempty"`
 	// Policy lists the global changes to the default operations.
 	Policy string `json:"policy,omitempty"`
+	// Grants lists the temporary grants in force.
+	Grants []string `json:"grants,omitempty"`
 	// Checked is set when the request asked for a live check against GitHub and AWS.
 	Checked bool `json:"checked,omitempty"`
 	// Version is the running broker's build, and Binary the SHA-256 of

@@ -90,6 +90,8 @@ type Config struct {
 	AWS   []AWSProfile `toml:"aws,omitempty"`
 	// Profiles are policies of their own, each on its own sockets.
 	Profiles []Profile `toml:"profile,omitempty"`
+	// Timed are grants that end by themselves.
+	Timed []TimedGrant `toml:"grant,omitempty"`
 	// profile is which of them this config is for, when ForProfile or
 	// Rules made it.
 	profile string
@@ -210,7 +212,7 @@ func (c *Config) Allowed(repo gitref.Repo) (Rule, bool) {
 		return Rule{}, false
 	}
 	var ops op.Set
-	for _, d := range c.decide(wild, exact) {
+	for _, d := range c.decide(wild, exact, c.timed(repo, time.Now())) {
 		if d.On {
 			ops = ops.With(d.Op)
 		}
@@ -260,7 +262,7 @@ func (c *Config) Anonymous(repo *gitref.Repo) bool {
 	if repo != nil {
 		wild, exact = c.entries(*repo)
 	}
-	for _, d := range c.decide(wild, exact) {
+	for _, d := range c.decide(wild, exact, nil) {
 		if d.Op == op.Anonymous {
 			return d.On
 		}
@@ -272,12 +274,12 @@ func (c *Config) Anonymous(repo *gitref.Repo) bool {
 // op.All's order. ok is false when the allowlist doesn't cover repo.
 func (c *Config) Decide(repo gitref.Repo) (ds []Decision, ok bool) {
 	wild, exact := c.entries(repo)
-	return c.decide(wild, exact), wild != nil || exact != nil
+	return c.decide(wild, exact, c.timed(repo, time.Now())), wild != nil || exact != nil
 }
 
-// decide applies the layers in order: defaults, global, owner/*, exact.
-// The last layer that names an operation decides it.
-func (c *Config) decide(wild, exact *Repo) []Decision {
+// decide applies the layers in order: defaults, temporary grants, global,
+// owner/*, exact. The last layer that names an operation decides it.
+func (c *Config) decide(wild, exact *Repo, timed []TimedGrant) []Decision {
 	ds := make([]Decision, len(op.All))
 	at := map[op.Op]int{}
 	for i, info := range op.All {
@@ -299,6 +301,9 @@ func (c *Config) decide(wild, exact *Repo) []Decision {
 				}
 			}
 		}
+	}
+	for _, g := range timed {
+		apply(g.from(), g.Allow, nil)
 	}
 	apply("global", c.Allow, c.Deny)
 	for _, e := range []*Repo{wild, exact} {
@@ -358,16 +363,24 @@ func Load(path string) (*Config, error) {
 func (c *Config) Grants() *apipolicy.Grants {
 	g := &apipolicy.Grants{Fields: compileFields(c.Allow, c.Deny)}
 	g.Reads = func(repo gitref.Repo) []apipolicy.ReadLayer {
-		layers := []apipolicy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
-		wild, exact := c.entries(repo)
-		for _, e := range []*Repo{wild, exact} {
-			if e != nil {
-				layers = append(layers, readLayer(e.Match, e.Allow, e.Deny))
-			}
+		var layers []apipolicy.ReadLayer
+		for _, t := range c.timed(repo, time.Now()) {
+			layers = append(layers, t.reads())
 		}
-		return layers
+		return append(layers, c.readLayers(c.entries(repo))...)
 	}
 	return g
+}
+
+// readLayers are the read lists the user wrote, broadest first.
+func (c *Config) readLayers(wild, exact *Repo) []apipolicy.ReadLayer {
+	layers := []apipolicy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
+	for _, e := range []*Repo{wild, exact} {
+		if e != nil {
+			layers = append(layers, readLayer(e.Match, e.Allow, e.Deny))
+		}
+	}
+	return layers
 }
 
 func compileFields(allow, deny []Grant) map[string]bool {
@@ -401,8 +414,9 @@ func readLayer(from string, allow, deny []Grant) apipolicy.ReadLayer {
 }
 
 // Write saves the config root-owned and world-readable, through a temp file
-// so a reader never sees half of it.
+// so a reader never sees half of it. It drops temporary grants that have ended.
 func (c *Config) Write(path string) error {
+	c.Timed = c.LiveTimed(time.Now())
 	if err := c.Validate(); err != nil {
 		return err
 	}
