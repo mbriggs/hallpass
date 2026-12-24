@@ -5,10 +5,18 @@ VERSION ?= dev
 WORKTREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))bin/worktree
 GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
 
-.PHONY: build test race vuln drift lint fuzz fuzz-targets mutate schema install dist
+.PHONY: build app app-test test race vuln drift lint fuzz fuzz-targets mutate schema install dist
 
 build:
 	$(GOBUILD) -o bin/hallpass ./cmd/hallpass
+
+# The Mac app, as bin/Hallpass.app. Needs Xcode.
+app:
+	app/build.sh
+
+# HALLPASS_TEST_BIN has the tests read what this checkout's hallpass prints.
+app-test: build
+	cd app && HALLPASS_TEST_BIN=$(abspath bin/hallpass) swift test
 
 test:
 	go vet ./...
@@ -114,6 +122,9 @@ SUDO ?= sudo
 install:
 	@$(WORKTREE) guard --deny "make install"
 	$(GOBUILD) -o bin/hallpass ./cmd/hallpass
+	@# install copies the app if it's there. The broker doesn't need it, so a
+	@# Mac without Xcode still installs.
+	@if [ "$$(uname)" = Darwin ]; then $(MAKE) app || echo "Couldn't build the Mac app. Any earlier build of it is installed instead." >&2; fi
 	$(SUDO) ./bin/hallpass install
 	@# bin/worktree sync reads this to tell whether the live broker runs main,
 	@# so an install run by hand counts too.

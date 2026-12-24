@@ -36,6 +36,7 @@ optional; set up the ones you want:
                                        seal an IAM user key for short-lived STS sessions
   sudo hallpass allow OWNER/REPO       let agents use a repo; OWNER/* for all of an owner's
   hallpass status --check              confirm the broker's credentials with GitHub and AWS
+  hallpass app                         open the Mac app: see the policy, edit collections
   hallpass doctor                      check this machine's git, gh, signing, and AWS setup
   hallpass skills                      install or update the agent skills; install offers this
 
@@ -137,6 +138,8 @@ func main() {
 		err = applyCmd(args)
 	case "config":
 		err = configCmd(args)
+	case "app":
+		err = system.OpenApp()
 	case "grant":
 		err = grantCmd(profile, args)
 	case "revoke":
@@ -217,6 +220,10 @@ func install(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Installed %s and started the broker.\n", system.Binary)
 	if uid, err := system.InvokingUID(); err == nil {
+		// The broker works without the app, and its config lock is free by now.
+		if err := system.InstallApp(uid); err != nil {
+			fmt.Fprintln(os.Stderr, "hallpass: couldn't install the Mac app, so any earlier one stays:", err)
+		}
 		if err := offerSkills(uid); err != nil {
 			fmt.Fprintln(os.Stderr, "hallpass: skills:", err)
 		}

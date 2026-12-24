@@ -373,6 +373,23 @@ running as you could have changed the file. The plan is refused if the config
 has changed since it was made. An agent that can type into your terminal
 could still answer the question.
 
+### The Mac app
+
+`hallpass app` opens an app that shows what agents may do in each repo and which
+setting decided it, along with profiles, temporary grants, and the state of the
+credentials. You can create collections in it and choose the repos that use
+them.
+
+The app can't change anything itself, because agents run as you and could use
+whatever it can do. When you've reviewed your changes, it opens Terminal on
+`sudo hallpass apply`, which lists the changes again and asks. Compare the two
+lists before you answer.
+
+`make install` builds the app when Xcode is installed, and puts it in
+`/opt/hallpass`. An agent running as an admin user could replace an app in
+`/Applications`. To keep it at hand, open it and choose Options > Keep in Dock
+from its Dock icon.
+
 ### Temporary grants
 
 To allow something once in a while, like merging tonight's release, give a
@@ -793,6 +810,7 @@ Run `hallpass help` for the full list. Root commands go through
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |
 | `status [--check]` | you | Reports the broker's state. `--check` also asks GitHub and AWS STS |
+| `app` | you | Opens [the Mac app](#the-mac-app) |
 | `doctor` | you | Checks this machine's git, gh, signing, and AWS setup against the broker |
 | `ledger add OWNER/REPO BRANCH COMMIT` | root | Lets agents update a branch they didn't create, while it points at COMMIT |
 | `ledger list OWNER/REPO` | root | Lists the branches agents may update |
