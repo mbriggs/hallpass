@@ -13,6 +13,9 @@ import (
 	"github.com/mbriggs/hallpass/internal/config"
 )
 
+// profileGH holds a gh config directory for each profile.
+const profileGH = "/etc/hallpass/profiles"
+
 // Files the client config points git at. Tests change them.
 var (
 	SigningPub     = "/etc/hallpass/signing.pub"
@@ -91,13 +94,13 @@ func GitConfigText(cfg *config.Config) string {
 
 // GHConfigText is gh's config.yml for brokered gh. version: "1" stops gh
 // from trying to migrate, and failing to write, this read-only file.
-func GHConfigText() string {
+func GHConfigText(socket string) string {
 	return `# Written by hallpass install. gh sends every request to the broker.
 version: "1"
 git_protocol: https
 prompt: disabled
 telemetry: disabled
-http_unix_socket: ` + config.RunDir() + `/gh.sock
+http_unix_socket: ` + socket + `
 `
 }
 
@@ -137,7 +140,7 @@ func WriteClientConfig(cfg *config.Config) error {
 		if err := os.MkdirAll(GHConfig, 0o755); err != nil { //nolint:gosec // the gh config is read by every user; the token stays in the broker
 			return err
 		}
-		if err := writeRoot(GHConfig+"/config.yml", GHConfigText()); err != nil {
+		if err := writeRoot(GHConfig+"/config.yml", GHConfigText(config.RunDir()+"/gh.sock")); err != nil {
 			return err
 		}
 		if err := writeRoot(GHConfig+"/hosts.yml", GHHostsText); err != nil {
@@ -146,6 +149,9 @@ func WriteClientConfig(cfg *config.Config) error {
 	} else {
 		_ = os.RemoveAll(GHConfig)
 	}
+	if err := writeProfileGH(cfg); err != nil {
+		return err
+	}
 	gits := gitBinaries()
 	if len(gits) == 0 {
 		fmt.Fprintf(os.Stderr, "Found no git. Add this to your git's system config:\n  [include]\n  \tpath = %s\n", GitConfig)
@@ -153,6 +159,39 @@ func WriteClientConfig(cfg *config.Config) error {
 	}
 	for _, git := range gits {
 		if err := includeGitConfig(git); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GHConfigDir is the gh config for a profile, or for the top level when
+// profile is "".
+func GHConfigDir(profile string) string {
+	if profile == "" {
+		return GHConfig
+	}
+	return profileGH + "/" + profile
+}
+
+// writeProfileGH writes a gh config for each profile, which differs only in
+// the socket it names.
+func writeProfileGH(cfg *config.Config) error {
+	if err := os.RemoveAll(profileGH); err != nil {
+		return err
+	}
+	if cfg.Token == nil {
+		return nil
+	}
+	for _, p := range cfg.Profiles {
+		dir := GHConfigDir(p.Name)
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // as GHConfig
+			return err
+		}
+		if err := writeRoot(dir+"/config.yml", GHConfigText(config.ProfileSocket(p.Name, "gh"))); err != nil {
+			return err
+		}
+		if err := writeRoot(dir+"/hosts.yml", GHHostsText); err != nil {
 			return err
 		}
 	}

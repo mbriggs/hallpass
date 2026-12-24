@@ -53,6 +53,8 @@ answers 429.
 - [Signed commits](./signing.md): `git commit -S` through `hallpass-sign`.
 - [AWS STS profiles](./aws.md): `hallpass aws list` and `hallpass aws cred`
   through the control socket and fake STS endpoint.
+- [Profiles](./profiles.md): a policy and sockets of their own for some
+  agents, and what one can't reach of the top level's.
 - [Status](./status.md): `hallpass status`, `--check`, `--json`, and the
   broker-down error.
 

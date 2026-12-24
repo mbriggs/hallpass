@@ -21,6 +21,7 @@ import (
 const policyUsage = `usage:
   hallpass policy show [OWNER/REPO]
   sudo hallpass policy allow|deny|reset NAME... [--repo OWNER/REPO|OWNER/*]
+Put --profile NAME right after hallpass for a profile's policy.
 
 NAME is an operation, like pr.merge, or an API read:
   field:Type.field   a field reads may see of a repo or account outside the
@@ -31,20 +32,20 @@ NAME is an operation, like pr.merge, or an API read:
                      final ** the rest of the path.
 A refusal names the NAME that would allow it.`
 
-func policyCmd(args []string) error {
+func policyCmd(profile string, args []string) error {
 	if len(args) == 0 {
 		return errors.New(policyUsage)
 	}
 	switch args[0] {
 	case "show":
-		return policyShow(args[1:])
+		return policyShow(profile, args[1:])
 	case "allow", "deny", "reset":
-		return policyEdit(args[0], args[1:])
+		return policyEdit(profile, args[0], args[1:])
 	}
 	return errors.New(policyUsage)
 }
 
-func policyEdit(verb string, args []string) error {
+func policyEdit(profile, verb string, args []string) error {
 	fs := flag.NewFlagSet("policy "+verb, flag.ExitOnError)
 	repo := fs.String("repo", "", "change one allowlist entry instead of every repo")
 	fs.Parse(reorder(args, "--repo"))
@@ -77,12 +78,16 @@ func policyEdit(verb string, args []string) error {
 	if err != nil {
 		return err
 	}
-	added, err := editPolicy(cfg, verb, match, grants)
+	rules, err := cfg.Rules(profile)
 	if err != nil {
 		return err
 	}
-	removed := verb == "reset" && offerRemove(cfg, match)
-	if err := commit(cfg); err != nil {
+	added, err := editPolicy(rules, profile, verb, match, grants)
+	if err != nil {
+		return err
+	}
+	removed := verb == "reset" && offerRemove(rules, profile, match)
+	if err := commitRules(cfg, rules); err != nil {
 		return err
 	}
 	if added {
@@ -93,20 +98,21 @@ func policyEdit(verb string, args []string) error {
 	if match != "" {
 		where = match
 	}
+	who := "Agents" + inProfile(profile)
 	for _, g := range grants {
 		does := describe(g)
 		switch verb {
 		case "allow":
-			fmt.Fprintf(os.Stderr, "Agents may now %s in %s.\n", does, where)
+			fmt.Fprintf(os.Stderr, "%s may now %s in %s.\n", who, does, where)
 			if o, ok := g.Op(); ok {
 				if info, _ := op.Lookup(string(o)); info.Harm != "" {
 					fmt.Fprintln(os.Stderr, "  "+info.Harm)
 				}
 			}
 		case "deny":
-			fmt.Fprintf(os.Stderr, "Agents may no longer %s in %s.\n", does, where)
+			fmt.Fprintf(os.Stderr, "%s may no longer %s in %s.\n", who, does, where)
 		case "reset":
-			fmt.Fprintf(os.Stderr, "%s in %s now follows the broader setting. hallpass policy show OWNER/REPO shows what applies.\n", g, where)
+			fmt.Fprintf(os.Stderr, "%s in %s now follows the broader setting. %s policy show OWNER/REPO shows what applies.\n", g, where, command(profile))
 		}
 	}
 	if removed {
@@ -132,14 +138,14 @@ func describe(g config.Grant) string {
 // else the allowlist entry with that match. A repo with no entry of its own
 // gets one when OWNER/* covers it, with the same access, and added reports
 // that.
-func editPolicy(cfg *config.Config, verb, match string, grants []config.Grant) (added bool, err error) {
+func editPolicy(cfg *config.Config, profile, verb, match string, grants []config.Grant) (added bool, err error) {
 	allow, deny := &cfg.Allow, &cfg.Deny
 	if match != "" {
 		i := entry(cfg, match)
 		if i < 0 {
 			w := entry(cfg, wildcard(match))
 			if w < 0 || verb == "reset" {
-				return false, fmt.Errorf("%s isn't in the allowlist. Allow it first: sudo %s allow %s", match, system.Binary, match)
+				return false, fmt.Errorf("%s isn't in the allowlist. Allow it first: sudo %s allow %s", match, command(profile), match)
 			}
 			cfg.Repos = append(cfg.Repos, config.Repo{Match: match, Access: cfg.Repos[w].Access})
 			i, added = len(cfg.Repos)-1, true
@@ -162,13 +168,13 @@ func editPolicy(cfg *config.Config, verb, match string, grants []config.Grant) (
 // offerRemove asks whether to drop the entry at match once it holds no
 // policy and OWNER/* gives the same access, so removing it changes nothing.
 // It removes the entry from cfg if the answer is yes.
-func offerRemove(cfg *config.Config, match string) bool {
+func offerRemove(cfg *config.Config, profile, match string) bool {
 	if !removable(cfg, match) {
 		return false
 	}
 	i := entry(cfg, match)
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(os.Stderr, "%s has no policy of its own now, and %s covers it. To remove it: sudo %s disallow %s\n", match, wildcard(match), system.Binary, match)
+		fmt.Fprintf(os.Stderr, "%s has no policy of its own now, and %s covers it. To remove it: sudo %s disallow %s\n", match, wildcard(match), command(profile), match)
 		return false
 	}
 	fmt.Fprintf(os.Stderr, "%s has no policy of its own now, and %s covers it. Remove it from the allowlist? [Y/n] ", match, wildcard(match))
@@ -204,13 +210,19 @@ func wildcard(match string) string {
 	return owner + "/*"
 }
 
-func policyShow(args []string) error {
+func policyShow(profile string, args []string) error {
 	if len(args) > 1 {
 		return errors.New(policyUsage)
 	}
 	cfg, err := config.Load(config.Path)
 	if err != nil {
 		return err
+	}
+	top := cfg
+	if profile != "" {
+		if cfg, err = cfg.ForProfile(profile); err != nil {
+			return err
+		}
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	if len(args) == 0 {
@@ -244,8 +256,11 @@ func policyShow(args []string) error {
 		fmt.Println()
 		fmt.Println("Hard denies, like secrets, settings, and workflow edits, aren't operations or API reads, so no policy allows them.")
 		layers := []config.PathLayer{{From: "built in", Paths: gitpolicy.GuardedPaths()}}
-		if len(cfg.ProtectedPaths) > 0 {
-			layers = append(layers, config.PathLayer{From: "global", Paths: cfg.ProtectedPaths})
+		if len(top.ProtectedPaths) > 0 {
+			layers = append(layers, config.PathLayer{From: "global", Paths: top.ProtectedPaths})
+		}
+		if profile != "" && len(cfg.ProtectedPaths) > 0 {
+			layers = append(layers, config.PathLayer{From: "profile " + profile, Paths: cfg.ProtectedPaths})
 		}
 		for _, r := range cfg.Repos {
 			if len(r.ProtectedPaths) > 0 {

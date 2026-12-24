@@ -3,10 +3,12 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/mbriggs/hallpass/internal/wire"
+	"github.com/mbriggs/hallpass/internal/github"
 )
 
 const (
@@ -23,32 +25,33 @@ const (
 	maxCheckWaits = 8
 )
 
-// checker runs one status check at a time and shares its answer. A check asks
+// checker runs one check at a time and shares its answer. A check asks
 // GitHub and AWS, outside the reserve the gh proxy keeps of the account's
 // rate limit, so a loop of them must not add up.
-type checker struct {
+type checker[T any] struct {
 	mu   sync.Mutex
-	last *checkRun
+	last *checkRun[T]
 	// waits holds a place for each client waiting.
 	waits chan struct{}
 }
 
-// checkRun is one check. status and at are set before done closes, and
+// checkRun is one check. answer and at are set before done closes, and
 // neither changes after.
-type checkRun struct {
+type checkRun[T any] struct {
 	done   chan struct{}
-	status *wire.Status
+	answer T
 	at     time.Time
 }
 
 // get answers from the last check while it's fresh, or the one running, or
 // starts another. Clients that leave don't stop a check that others wait on.
-func (c *checker) get(now func() time.Time, wait time.Duration, check func(context.Context) *wire.Status) (*wire.Status, error) {
+func (c *checker[T]) get(now func() time.Time, wait time.Duration, check func(context.Context) T) (T, error) {
+	var none T
 	select {
 	case c.waits <- struct{}{}:
 		defer func() { <-c.waits }()
 	default:
-		return nil, errors.New("the broker is already answering many status checks; try again")
+		return none, errors.New("the broker is already answering many status checks; try again")
 	}
 	c.mu.Lock()
 	run := c.last
@@ -62,12 +65,12 @@ func (c *checker) get(now func() time.Time, wait time.Duration, check func(conte
 		}
 	}
 	if run == nil {
-		run = &checkRun{done: make(chan struct{})}
+		run = &checkRun[T]{done: make(chan struct{})}
 		c.last = run
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), checkBudget)
 			defer cancel()
-			run.status = check(ctx)
+			run.answer = check(ctx)
 			run.at = now()
 			close(run.done)
 		}()
@@ -75,8 +78,81 @@ func (c *checker) get(now func() time.Time, wait time.Duration, check func(conte
 	c.mu.Unlock()
 	select {
 	case <-run.done:
-		return run.status, nil
+		return run.answer, nil
 	case <-time.After(wait):
-		return nil, errors.New("GitHub or AWS is taking too long to answer the check; try again")
+		return none, errors.New("GitHub or AWS is taking too long to answer the check; try again")
+	}
+}
+
+// Account shares what GitHub says about the token and the SSH key. Every
+// profile uses the same ones, so their checks must not add up either.
+type Account struct {
+	checks checker[accountHealth]
+}
+
+// NewAccount returns an Account for the servers of one broker.
+func NewAccount() *Account {
+	return &Account{checks: checker[accountHealth]{waits: make(chan struct{}, 2*maxCheckWaits)}}
+}
+
+// accountHealth is what a check of the credentials found. The errors are for
+// status to show, and empty when GitHub took the credential.
+type accountHealth struct {
+	tokenErr    string
+	login, addr string
+	sshErr      string
+}
+
+// checkAccount asks GitHub whether it takes the token and the SSH key, unless
+// another profile's check just did.
+func (s *Server) checkAccount() accountHealth {
+	h, err := s.account.checks.get(s.now, checkWait, func(ctx context.Context) accountHealth {
+		var h accountHealth
+		var asks sync.WaitGroup
+		if tok := s.token(); tok != "" {
+			asks.Go(func() {
+				info, err := github.CheckToken(ctx, s.http, s.cfg.API(), tok)
+				switch {
+				case err != nil:
+					h.tokenErr = err.Error()
+				case !slices.Equal(info.Scopes, []string{"repo"}):
+					h.tokenErr = fmt.Sprintf("the token's scopes are %v; hallpass needs exactly [repo]", info.Scopes)
+				}
+			})
+		}
+		if s.sshCheck != nil {
+			asks.Go(func() {
+				var err error
+				if h.login, h.addr, err = s.checkSSH(ctx); err != nil {
+					h.sshErr = err.Error()
+				}
+			})
+		}
+		asks.Wait()
+		return h
+	})
+	if err != nil {
+		return accountHealth{tokenErr: err.Error(), sshErr: err.Error()}
+	}
+	return h
+}
+
+// checkSSH asks GitHub about the SSH key, and stops waiting when ctx ends. The
+// probe goes on after that until its own dial and idle limits end it.
+func (s *Server) checkSSH(ctx context.Context) (login, addr string, err error) {
+	type answer struct {
+		login, addr string
+		err         error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		login, addr, err := s.sshCheck()
+		got <- answer{login, addr, err}
+	}()
+	select {
+	case a := <-got:
+		return a.login, a.addr, a.err
+	case <-ctx.Done():
+		return "", "", errors.New("GitHub took too long to answer over SSH")
 	}
 }

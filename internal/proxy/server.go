@@ -6,6 +6,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -20,6 +21,10 @@ import (
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/peer"
 )
+
+// maxConns bounds gh's connections. Each gh process opens its own, and one
+// command rarely needs more than a few.
+const maxConns = 128
 
 // Options configures the gh HTTP proxy server.
 type Options struct {
@@ -38,6 +43,10 @@ type Options struct {
 	// WriteWait bounds how long a client may go without taking more of an
 	// answer. Zero is 1 minute.
 	WriteWait time.Duration
+	// Rates tracks the token's limits. Nil keeps this server's own.
+	Rates *Rates
+	// Conns bounds gh's connections. Zero is 128.
+	Conns int
 }
 
 // Server serves the gh socket.
@@ -51,9 +60,8 @@ type Server struct {
 	storage   *http.Client
 	bodyWait  time.Duration
 	writeWait time.Duration
-
-	mu    sync.Mutex
-	rates map[string]rate
+	conns     int
+	rates     *Rates
 }
 
 // NewServer constructs a gh proxy server from opts.
@@ -90,7 +98,8 @@ func NewServer(opts Options) (*Server, error) {
 	storage := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // as above
 	storage.ResponseHeaderTimeout = 2 * time.Minute
 	return &Server{
-		rates:     map[string]rate{},
+		rates:     cmp.Or(opts.Rates, &Rates{}),
+		conns:     cmp.Or(opts.Conns, maxConns),
 		writeWait: writeWait,
 		cfg:       opts.Config.Snapshot(),
 		token:     slices.Clone(opts.Token),

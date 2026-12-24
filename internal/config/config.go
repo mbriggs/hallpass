@@ -47,9 +47,18 @@ func RunDir() string {
 }
 
 // Socket is where clients find one of the broker's sockets: "hallpass",
-// "gh", or "ssh". HALLPASS_RUN_DIR overrides the directory, which only
-// changes where that client looks.
+// "gh", or "ssh". HALLPASS_RUN_DIR overrides the directory and
+// HALLPASS_PROFILE picks a profile's, which only changes where that client
+// looks.
 func Socket(name string) string {
+	if p, err := ClientProfile(); err == nil && p != "" {
+		return ProfileSocket(p, name)
+	}
+	return ServerSocket(name)
+}
+
+// ServerSocket is where the broker listens for clients of no profile.
+func ServerSocket(name string) string {
 	dir := RunDir()
 	if d := os.Getenv("HALLPASS_RUN_DIR"); d != "" {
 		dir = d
@@ -79,6 +88,14 @@ type Config struct {
 
 	Repos []Repo       `toml:"repo"`
 	AWS   []AWSProfile `toml:"aws,omitempty"`
+	// Profiles are policies of their own, each on its own sockets.
+	Profiles []Profile `toml:"profile,omitempty"`
+	// profile is which of them this config is for, when ForProfile or
+	// Rules made it.
+	profile string
+	// base is the config ForProfile started from, whose protected paths
+	// hold in the profile too.
+	base *Config
 
 	// APIURL, GitURL, SSHAddr, SSHHostKeys, and STSURL point the broker at
 	// fake services in tests. GitURL replaces https://github.com, where the
@@ -217,8 +234,13 @@ type PathLayer struct {
 // can't open what a broader one protects.
 func (c *Config) PathLayers(repo gitref.Repo) []PathLayer {
 	var ls []PathLayer
+	global := "global"
+	if c.base != nil {
+		ls = c.base.PathLayers(repo)
+		global = "profile " + c.profile
+	}
 	if len(c.ProtectedPaths) > 0 {
-		ls = append(ls, PathLayer{"global", c.ProtectedPaths})
+		ls = append(ls, PathLayer{global, c.ProtectedPaths})
 	}
 	wild, exact := c.entries(repo)
 	for _, e := range []*Repo{wild, exact} {

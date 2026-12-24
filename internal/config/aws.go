@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -206,12 +207,17 @@ func (c *Config) FindAWSProfile(name string) (*AWSProfile, bool) {
 	return nil, false
 }
 
-// RemoveAWSProfile removes the named AWS profile from c and returns it.
+// RemoveAWSProfile removes the named AWS profile from c and returns it. It
+// also takes the name out of the profiles whose agents could use it.
 func (c *Config) RemoveAWSProfile(name string) (AWSProfile, error) {
 	for i := range c.AWS {
 		if c.AWS[i].Name == name {
 			old := c.AWS[i]
 			c.AWS = append(c.AWS[:i], c.AWS[i+1:]...)
+			for j := range c.Profiles {
+				p := &c.Profiles[j]
+				p.AWS = slices.DeleteFunc(p.AWS, func(n string) bool { return n == name })
+			}
 			return old, nil
 		}
 	}

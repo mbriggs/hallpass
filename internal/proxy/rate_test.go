@@ -68,23 +68,23 @@ func TestRateLimitsAreApart(t *testing.T) {
 		h.Set("X-RateLimit-Resource", res)
 		h.Set("X-RateLimit-Remaining", strconv.Itoa(left))
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
-		s.noteRate(&http.Response{Header: h})
+		s.rates.note(&http.Response{Header: h})
 	}
 	note(graphqlLimit, rateReserve-1, reset)
 	note(coreLimit, 5000, reset)
-	if !s.rateLow(graphqlLimit) || s.rateLow(coreLimit) {
-		t.Errorf("graphql low %v, core low %v; want true, false", s.rateLow(graphqlLimit), s.rateLow(coreLimit))
+	if !s.rates.low(graphqlLimit) || s.rates.low(coreLimit) {
+		t.Errorf("graphql low %v, core low %v; want true, false", s.rates.low(graphqlLimit), s.rates.low(coreLimit))
 	}
 	note(graphqlLimit, rateReserve+5, reset)
-	if !s.rateLow(graphqlLimit) {
+	if !s.rates.low(graphqlLimit) {
 		t.Error("an answer that arrived late raised the count")
 	}
 	note(graphqlLimit, 5000, reset.Add(-time.Hour))
-	if !s.rateLow(graphqlLimit) {
+	if !s.rates.low(graphqlLimit) {
 		t.Error("an answer from the hour before raised the count")
 	}
 	note(graphqlLimit, 5000, reset.Add(time.Hour))
-	if s.rateLow(graphqlLimit) {
+	if s.rates.low(graphqlLimit) {
 		t.Error("a new hour didn't bring the limit back")
 	}
 }

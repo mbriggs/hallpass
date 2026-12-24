@@ -20,13 +20,9 @@ import (
 	"github.com/mbriggs/hallpass/internal/op"
 )
 
-// maxConns bounds gh's connections. Each gh process opens its own, and one
-// command rarely needs more than a few.
-const maxConns = 128
-
 // ServeGH serves gh's plain HTTP on ln.
 func (s *Server) ServeGH(ln net.Listener) error {
-	ln = admit.Limit(ln, "gh", maxConns, s.log, func(c net.Conn) {
+	ln = admit.Limit(ln, "gh", s.conns, s.log, func(c net.Conn) {
 		const msg = `{"message":"hallpass: the broker is handling too many gh connections; try again"}`
 		_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
 	})
@@ -55,6 +51,7 @@ func (s *Server) serveGH(rw http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(time.Now().Add(s.bodyWait))
 	bodyIn := false
 	refuse := func(status int, msg string) {
+		msg = s.cfg.Advise(msg)
 		log.Warn("refused", "reason", msg)
 		if !bodyIn {
 			w.Header().Set("Connection", "close")
@@ -85,7 +82,7 @@ func (s *Server) serveGH(rw http.ResponseWriter, r *http.Request) {
 		case !s.hasToken():
 			refuse(http.StatusServiceUnavailable, "this machine has no GitHub token. Get one: sudo /opt/hallpass/bin/hallpass login")
 			return false
-		case s.rateLow(limit):
+		case s.rates.low(limit):
 			refuse(http.StatusTooManyRequests, "the token's account is close to GitHub's hourly rate limit, so hallpass is holding the rest for you")
 			return false
 		}
@@ -271,7 +268,7 @@ func (s *Server) serveGH(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	s.noteRate(resp)
+	s.rates.note(resp)
 	if msg := upstreamProblem(resp); msg != "" {
 		refuse(http.StatusForbidden, msg)
 		return
@@ -446,7 +443,7 @@ func (s *Server) resolve(ctx context.Context, ids []string) (map[string]apipolic
 		return nil, err
 	}
 	defer resp.Body.Close()
-	s.noteRate(resp)
+	s.rates.note(resp)
 	var r struct {
 		Data struct {
 			Nodes []*struct {

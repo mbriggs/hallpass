@@ -36,7 +36,7 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Rep
 	// a refusal: GitHub or the network failed it.
 	failed := func(msg string) pushOutcome {
 		log.Warn("failed", "reason", msg)
-		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		o.say(msg)
 		return pushFailed
 	}
 	up := bufio.NewReader(stdout)
@@ -61,7 +61,7 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Rep
 	push, err := gitpolicy.ReadPush(in)
 	if err != nil {
 		log.Warn("refused", "reason", err.Error())
-		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
+		o.say(err.Error())
 		return pushFailed
 	}
 	if push.Probe || len(push.Updates) == 0 {
@@ -104,6 +104,9 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Rep
 		}
 	}
 	refuse := func(refused map[string]string) pushOutcome {
+		for ref, why := range refused {
+			refused[ref] = s.cfg.Advise(why)
+		}
 		log.Warn("refused", append([]any{"reason", "push"}, refusalAttrs(refused)...)...)
 		// git reads the answer after it sends the pack, so take the pack
 		// first. Nothing of it goes to GitHub. A push of only deletes has
@@ -119,7 +122,7 @@ func (s *Server) relayPush(client *ssh.Client, upConn *idleConn, repo gitref.Rep
 		// changed. git always asks for it.
 		msg := "hallpass logs what GitHub does with each ref, and this client didn't ask GitHub to report it. git does, with report-status"
 		refuse(all(push, msg))
-		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		o.say(msg)
 		return pushFailed
 	}
 	if len(refused) > 0 {

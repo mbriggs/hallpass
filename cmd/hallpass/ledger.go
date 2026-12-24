@@ -21,7 +21,7 @@ const ledgerUsage = `usage:
 // can update, force-push, or delete only branches they created, and only
 // from the commit they last pushed. add lets them work on a branch while it
 // points at COMMIT; the push refusal prints the command with the commit.
-func ledger(args []string) error {
+func ledger(profile string, args []string) error {
 	if len(args) < 2 {
 		return errors.New(ledgerUsage)
 	}
@@ -30,6 +30,17 @@ func ledger(args []string) error {
 		return err
 	}
 	path := config.StateDir() + "/branches.jsonl"
+	if profile != "" {
+		cfg, err := config.Load(config.Path)
+		if err != nil {
+			return err
+		}
+		if _, err := cfg.FindProfile(profile); err != nil {
+			return err
+		}
+		// The broker makes this directory when it starts with the profile.
+		path = profileState(config.StateDir(), profile) + "/branches.jsonl"
+	}
 	switch {
 	case args[0] == "list" && len(args) == 2:
 		if err := system.RequireRoot("ledger list"); err != nil {
@@ -61,7 +72,7 @@ func ledger(args []string) error {
 		if err := system.Restart(); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "Agents may now update and force-push %s in %s while it points at %s.\n", args[2], repo, tip.Short())
+		fmt.Fprintf(os.Stderr, "Agents%s may now update and force-push %s in %s while it points at %s.\n", inProfile(profile), args[2], repo, tip.Short())
 		return nil
 	}
 	return errors.New(ledgerUsage)

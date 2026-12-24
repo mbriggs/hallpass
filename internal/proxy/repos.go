@@ -74,6 +74,6 @@ func (s *Server) getRepo(ctx context.Context, url string) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	s.noteRate(resp)
+	s.rates.note(resp)
 	return resp, nil
 }

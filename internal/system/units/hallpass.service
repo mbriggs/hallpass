@@ -14,6 +14,12 @@ Group=hallpass
 SupplementaryGroups=tss
 StateDirectory=hallpass
 StateDirectoryMode=0700
+# The sockets of each profile, in a directory of its own that a container can
+# mount. Preserved, because a mount doesn't follow a directory that's made
+# again when the broker restarts.
+RuntimeDirectory=hallpass-profiles
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 UMask=0077
 Restart=on-failure
 # journald drops lines past its rate limit, so a flood of cheap refusals
@@ -21,10 +27,11 @@ Restart=on-failure
 LogRateLimitIntervalSec=0
 # Pushed packs wait on disk in the state dir. The broker checks one push at
 # a time, and a check holds at most about 2 GB: up to 1 GB of commits and
-# trees from the pack, and up to 1 GB more fetched from GitHub. Each of the
-# 64 connections adds up to about 10 MB of buffers. Cap the total, so a
-# miscount makes systemd restart the broker instead of the kernel killing
-# the user's other processes. Go lets its heap grow to twice what's live
+# trees from the pack, and up to 1 GB more fetched from GitHub. Each SSH
+# connection adds up to about 10 MB of buffers, and there are at most 64,
+# plus 8 for each of up to 8 profiles. Cap the total, so a miscount makes
+# systemd restart the broker instead of the kernel killing the user's other
+# processes. Go lets its heap grow to twice what's live
 # before collecting, so GOMEMLIMIT makes it collect sooner near the cap.
 MemoryMax=4G
 Environment=GOMEMLIMIT=3500MiB
@@ -50,3 +57,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+
+[Install]
+# A connection to one of the sockets above starts the broker, but nothing
+# does that for a profile's, which the broker makes itself.
+WantedBy=multi-user.target

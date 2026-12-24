@@ -114,7 +114,8 @@ If a property no longer says what hallpass promises, take that to the user. Don'
 ## Coverage and sync
 
 - Covered files and their hashes: `verify/branch-ledger/covered.sha256`, written by `check.sh --resync`.
-- Last confirmed: 2026-12-24 on the move of `serve` to `cmd/hallpass/serve.go`, now covered, and of `authored` to `ownership.go`. Every line moved unchanged, so no action changes.
+- Last confirmed: 2026-12-24 on profiles. `serve` opens a ledger for each profile, under `profiles/NAME` in the state dir, and gives it to that profile's gate alone, so each ledger is a broker of its own to the model. `broker.Sweep` deletes a removed profile's ledger before any gate opens one, which only refuses more. `ledger` takes `--profile`. In `push.go` and `gate.go` only refusal text and shared limits change, so no action changes.
+- Previously confirmed: 2026-12-24 on the move of `serve` to `cmd/hallpass/serve.go`, now covered, and of `authored` to `ownership.go`. Every line moved unchanged, so no action changes.
 - Previously confirmed: 2026-12-24 on the split of `gate.go` plus connection limits. In `gate.go`, `Serve` accepts through `internal/admit`, and the header has one deadline. Both come before `relayPush`, which is unchanged, so no action changes.
 - Previously confirmed: 2026-12-24 on `63622f2` plus the split of `gate.go`. `relayPush` and `checkAndConfirmPack` moved to `push.go`, and `stale`, `headBranch` and the ref list parsing to `refs.go`, both now covered. Every line moved unchanged, so no action changes.
 - Previously confirmed: 2026-12-24 on `c72ed3f`, which added AWS profiles. In `main.go` it adds the `aws` command, its usage and status text, and an `aws` count in `serve`'s startup log line. The `OpenLedger` call and everything `serve` passes the gate are unchanged, so no action changes.

@@ -157,6 +157,17 @@ match = "acme/gadgets"
 
 [[repo]]
 match = "acme/gizmos"
+
+# The ci profile, on sockets of its own.
+[[profile]]
+name = "ci"
+uids = [$(id -u)]
+shared_uid = true
+protected_paths = ["docs"]
+deny = ["comment"]
+
+[[profile.repo]]
+match = "acme/widgets"
 EOF
 
 # The broker. HALLPASS_RUN_DIR moves its sockets into the scratch dir, and
@@ -211,6 +222,9 @@ github.com:
     oauth_token: hallpass-brokered
     user: hallpass
 EOF
+mkdir -p "$S/gh-ci"
+sed "s|/run/gh.sock|/run/profiles/ci/gh.sock|" "$S/gh/config.yml" > "$S/gh-ci/config.yml"
+cp "$S/gh/hosts.yml" "$S/gh-ci/hosts.yml"
 cat > "$S/env" <<EOF
 # Source this before driving the scratch broker.
 export S="$S"
