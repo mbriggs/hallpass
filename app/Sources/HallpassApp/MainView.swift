@@ -42,13 +42,13 @@ struct MainView: View {
             }
         } else if let error = store.configError {
             VStack(spacing: 10) {
-                Text("Can't read hallpass's settings").font(.ui(21, 620, width: 94))
-                Text(error).font(.ui(14)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).textSelection(.enabled)
+                Text("Can't read hallpass's settings").font(.title(20))
+                Text(error).font(.ui()).foregroundStyle(Theme.muted).multilineTextAlignment(.center).textSelection(.enabled)
                 Button("Try again") { Task { await store.reload() } }.buttonStyle(FlatButton()).padding(.top, 6)
             }
             .frame(maxWidth: 440)
         } else {
-            Text("Reading hallpass's settings…").font(.ui(14)).foregroundStyle(Theme.muted)
+            Text("Reading hallpass's settings…").font(.ui()).foregroundStyle(Theme.muted)
         }
     }
 
@@ -71,7 +71,7 @@ struct DraftBar: View {
 
     var body: some View {
         HStack(spacing: 18) {
-            Text(store.draft.count == 1 ? "1 change not applied" : "\(store.draft.count) changes not applied").font(.ui(13.5, 540))
+            Text(store.draft.count == 1 ? "1 change not applied" : "\(store.draft.count) changes not applied").font(.ui())
             Spacer()
             Button("Discard") { store.discard() }.buttonStyle(FlatButton(look: .plain, ink: Theme.muted))
             Button("Review…") { isReviewing = true }.buttonStyle(FlatButton(look: .solid)).keyboardShortcut(.defaultAction)
@@ -93,7 +93,7 @@ struct NewCollectionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("New collection").font(.ui(17, 650, width: 96)).accessibilityAddTraits(.isHeader)
+            Text("New collection").font(.title(17)).accessibilityAddTraits(.isHeader)
             Field(label: "Name", prompt: "trusted", text: $name, submit: create)
             Note(name.isEmpty ? "A collection is a policy you can use on many repositories." : problem ?? "Next, choose what it allows and which repositories use it.",
                  ink: name.isEmpty || problem == nil ? Theme.muted : Theme.failed)

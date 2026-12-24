@@ -11,7 +11,7 @@ struct RepoView: View {
 
     var body: some View {
         Page(title: repo.match) {
-            Glyph(repo.match, size: 28)
+            Glyph(repo.match, size: 24.5)
         } under: {
             Text(about)
         } actions: {
@@ -26,7 +26,7 @@ struct RepoView: View {
             if !repo.reads.isEmpty { reads }
         } rest: {
             Part(repo.write ? "Defaults" : "Defaults, with read-only access") {
-                HStack(alignment: .top, spacing: 36) {
+                HStack(alignment: .top, spacing: 44) {
                     column("Agents may", repo.standard.filter(\.on), "checkmark", Theme.allowed)
                     column("Agents may not", repo.standard.filter { !$0.on }, "minus", Theme.muted)
                 }
@@ -60,16 +60,16 @@ struct RepoView: View {
     private func operation(_ name: String) -> HallpassCore.Operation? { config.operations.first { $0.name == name } }
 
     private func column(_ title: String, _ all: [Decision], _ symbol: String, _ ink: Color) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 7) {
                 Image(systemName: symbol).font(.system(size: 10, weight: .bold)).foregroundStyle(ink).accessibilityHidden(true)
-                Text(title).font(.ui(13, 600)).foregroundStyle(Theme.muted)
+                Text(title).font(.ui(12, .medium)).foregroundStyle(Theme.muted)
             }
             .padding(.bottom, 1).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             if all.isEmpty { Text("Nothing").foregroundStyle(Theme.muted) }
             ForEach(all, id: \.name) { d in
                 let o = operation(d.name)
-                Text(sentence(o?.does ?? d.name)).font(.ui(13)).fixedSize(horizontal: false, vertical: true)
+                Text(sentence(o?.does ?? d.name)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     .help([d.name, o?.harm ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
             }
         }
@@ -79,7 +79,7 @@ struct RepoView: View {
     private var reads: some View {
         Part("API reads", spacing: 14) {
             ForEach(Array(repo.reads.enumerated()), id: \.offset) { _, layer in
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 9) {
                     if repo.reads.count > 1 || layer.from != repo.match { Note(source(layer.from, on: repo.match)) }
                     ForEach(layer.allow ?? [], id: \.self) { Route(name: $0, on: true) }
                     ForEach(layer.deny ?? [], id: \.self) { Route(name: $0, on: false) }
@@ -97,7 +97,7 @@ struct RepoView: View {
             }
             ForEach(store.collections) { c in
                 Check(isOn: Binding { store.isUsing(c.name, on: key) } set: { store.use(c.name, on: key, $0) }) {
-                    Text(c.name).font(.ui(13.5, 540))
+                    Text(c.name).font(.ui())
                     Note(summary(c))
                 }
             }
@@ -131,7 +131,7 @@ struct StateMark: View {
     var on: Bool
 
     var body: some View {
-        Image(systemName: on ? "checkmark" : "minus").font(.system(size: 11, weight: .bold))
+        Image(systemName: on ? "checkmark" : "minus").font(.system(size: 11, weight: .semibold))
             .foregroundStyle(on ? Theme.allowed : Theme.failed).frame(width: 14).accessibilityLabel(on ? "Allowed" : "Not allowed")
     }
 }
@@ -152,17 +152,17 @@ struct DecisionRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             StateMark(on: decision.on)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    Text(title).font(.ui(14, 560)).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(.ui(13, .medium)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Text(decision.name).font(.code(11.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize()
                 }
                 if decision.on, let harm = operation?.harm, !harm.isEmpty { Note(harm).frame(maxWidth: 560, alignment: .leading) }
-                if let source { Text(source).font(.ui(12.5, 560)).foregroundStyle(Theme.muted) }
+                if let source { Text(source).font(.ui(12)).foregroundStyle(Theme.muted) }
             }
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, 15)
         .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
         .accessibilityElement(children: .combine)
     }

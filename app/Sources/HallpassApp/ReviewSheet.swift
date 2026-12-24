@@ -13,12 +13,12 @@ struct ReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Review changes").font(.ui(19, 660, width: 94)).padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 14).accessibilityAddTraits(.isHeader)
+            Text("Review changes").font(.title(18)).padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 14).accessibilityAddTraits(.isHeader)
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             VStack(alignment: .leading, spacing: 12) {
                 if let command = review?.command {
                     Text("Terminal asks for your password, then hallpass lists these changes itself. Check that its list matches this one before you answer y.")
-                        .font(.ui(13)).fixedSize(horizontal: false, vertical: true)
+                        .font(.ui()).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
                         Text(command).font(.code(11.5)).foregroundStyle(Theme.muted).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(command)
                         Spacer(minLength: 0)
@@ -48,15 +48,15 @@ struct ReviewSheet: View {
     @ViewBuilder private var content: some View {
         if let problem {
             VStack(spacing: 8) {
-                Text("Can't apply this").font(.ui(16, 620))
-                Text(problem).font(.ui(13.5)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).textSelection(.enabled)
+                Text("Can't apply this").font(.ui(14, .semibold))
+                Text(problem).font(.ui()).foregroundStyle(Theme.muted).multilineTextAlignment(.center).textSelection(.enabled)
             }
             .padding(24)
         } else if let preview = review?.preview {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     Part("Edits") {
-                        Text(preview.edits.joined(separator: "\n")).font(.code(12.5)).lineSpacing(3).textSelection(.enabled)
+                        Text(preview.edits.joined(separator: "\n")).font(.code()).lineSpacing(3).textSelection(.enabled)
                     }
                     Part("What agents may do", spacing: 0) {
                         if preview.changes.isEmpty { Note("Stays the same in every repository.") }
@@ -66,7 +66,7 @@ struct ReviewSheet: View {
                 .padding(.horizontal, 24).padding(.bottom, 20)
             }
         } else {
-            Text("Working out what changes…").font(.ui(13.5)).foregroundStyle(Theme.muted)
+            Text("Working out what changes…").font(.ui()).foregroundStyle(Theme.muted)
         }
     }
 
@@ -97,25 +97,22 @@ struct ChangeRow: View {
     var operations: [HallpassCore.Operation]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Glyph(change.match, size: 14).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 7) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(change.match + (change.profile.isEmpty ? "" : " in profile \(change.profile)")).font(.ui(14, 620))
-                    if let when { Note(when) }
-                    if change.match.hasSuffix("/*") { Note("Every current and future repository without settings of its own") }
-                }
-                ForEach(change.gains, id: \.self) { name in
-                    line("May " + does(name), "plus", Theme.care, detail: operations.first { $0.name == name }?.harm)
-                }
-                ForEach(change.loses, id: \.self) { line("May no longer " + does($0), "minus", Theme.muted) }
-                ForEach(change.readsAdded, id: \.self) { line("Now set: " + $0, "plus", Change.opens(added: $0) ? Theme.care : Theme.muted) }
-                ForEach(change.readsRemoved, id: \.self) { line("No longer set: " + $0, "minus", Change.opens(removed: $0) ? Theme.care : Theme.muted) }
-                ForEach(change.unprotects, id: \.self) { line("No longer protected: " + $0, "lock.open", Theme.care) }
-                ForEach(change.protects, id: \.self) { line("Now protected: " + $0, "lock", Theme.muted) }
+        VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(change.match + (change.profile.isEmpty ? "" : " in profile \(change.profile)")).font(.ui(13, .medium))
+                if let when { Note(when) }
+                if change.match.hasSuffix("/*") { Note("Every current and future repository without settings of its own") }
             }
+            ForEach(change.gains, id: \.self) { name in
+                line("May " + does(name), "plus", Theme.care, detail: operations.first { $0.name == name }?.harm)
+            }
+            ForEach(change.loses, id: \.self) { line("May no longer " + does($0), "minus", Theme.muted) }
+            ForEach(change.readsAdded, id: \.self) { line("Now set: " + $0, "plus", Change.opens(added: $0) ? Theme.care : Theme.muted) }
+            ForEach(change.readsRemoved, id: \.self) { line("No longer set: " + $0, "minus", Change.opens(removed: $0) ? Theme.care : Theme.muted) }
+            ForEach(change.unprotects, id: \.self) { line("No longer protected: " + $0, "lock.open", Theme.care) }
+            ForEach(change.protects, id: \.self) { line("Now protected: " + $0, "lock", Theme.muted) }
         }
-        .padding(.vertical, 13).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
     }
 
@@ -132,8 +129,8 @@ struct ChangeRow: View {
     private func line(_ text: String, _ image: String, _ ink: Color, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: image).font(.system(size: 10, weight: .bold)).foregroundStyle(ink).frame(width: 12).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(text).font(.ui(13.5)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(text).font(.ui()).fixedSize(horizontal: false, vertical: true)
                 if let detail, !detail.isEmpty { Note(detail) }
             }
         }
