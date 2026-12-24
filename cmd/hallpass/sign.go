@@ -8,6 +8,7 @@ import (
 
 	"github.com/mbriggs/hallpass/internal/client"
 	"github.com/mbriggs/hallpass/internal/config"
+	"github.com/mbriggs/hallpass/internal/system"
 	"github.com/mbriggs/hallpass/internal/wire"
 	"golang.org/x/crypto/ssh"
 )
@@ -73,8 +74,14 @@ func brokerKey(path string) bool {
 		return false
 	}
 	resp, err := client.Ask(config.Socket("hallpass"), wire.Request{Op: "status"})
-	if err != nil || resp.Status.Signing == nil {
+	if err != nil {
 		return false
+	}
+	if resp.Status.Signing == nil {
+		// The machine's git config names this key for everyone. In a profile
+		// that doesn't sign, let the broker refuse and say so, since
+		// ssh-keygen would only miss the private key.
+		return resp.Status.Profile != "" && path == system.SigningPub
 	}
 	have, _, _, _, err := ssh.ParseAuthorizedKey([]byte(resp.Status.Signing.Public))
 	return err == nil && bytes.Equal(have.Marshal(), want.Marshal())

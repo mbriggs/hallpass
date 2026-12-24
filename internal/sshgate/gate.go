@@ -50,6 +50,14 @@ type Options struct {
 	// server.
 	GitURL string
 	Limits Limits
+	// PackChecks holds a place for each pack being checked. Gates in one
+	// broker share one, since a check can take 2 GB of memory. Nil makes one
+	// from Limits.Checks.
+	PackChecks chan struct{}
+	// Fetches holds a place for each fetch without a credential, which gates
+	// share because GitHub limits those by the machine's address. Nil makes
+	// one from Limits.Anonymous.
+	Fetches chan struct{}
 }
 
 // Limits bounds the gate's connections, checks, and upstream dial budgets.
@@ -176,6 +184,14 @@ func NewServer(opts Options) (*Server, error) {
 		ledger = OpenLedger("")
 	}
 	lim := opts.Limits.withDefaults()
+	checks := opts.PackChecks
+	if checks == nil {
+		checks = make(chan struct{}, lim.Checks)
+	}
+	fetches := opts.Fetches
+	if fetches == nil {
+		fetches = make(chan struct{}, lim.Anonymous)
+	}
 	return &Server{
 		cfg:         opts.Config.Snapshot(),
 		sshSigner:   sshSigner,
@@ -190,8 +206,8 @@ func NewServer(opts Options) (*Server, error) {
 		currentName: opts.CurrentName,
 		gitBase:     gitBase,
 		limits:      lim,
-		checks:      make(chan struct{}, lim.Checks),
-		anonymous:   make(chan struct{}, lim.Anonymous),
+		checks:      checks,
+		anonymous:   fetches,
 	}, nil
 }
 
@@ -215,10 +231,11 @@ func (s *Server) handle(conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(lim.HeaderWait))
 	conn = ic
 	log := s.log.With("via", "ssh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
-	o := &out{w: conn}
+	o := &out{w: conn, advise: s.cfg.Advise}
 	fail := func(msg string, attrs ...any) {
+		msg = s.cfg.Advise(msg)
 		log.Warn("refused", append([]any{"reason", msg}, attrs...)...)
-		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
+		o.say(msg)
 		_ = o.frame(wire.FrameExit, []byte{1})
 	}
 	if !s.permitted(p) {

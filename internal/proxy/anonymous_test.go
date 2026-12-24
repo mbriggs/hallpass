@@ -132,7 +132,7 @@ func TestAnonymousRateLeavesTheToken(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), "without a token is used up") {
 		t.Errorf("%d %s", resp.StatusCode, body)
 	}
-	if srv.rateLow(coreLimit) {
+	if srv.rates.low(coreLimit) {
 		t.Error("an anonymous answer lowered the token's rate")
 	}
 }

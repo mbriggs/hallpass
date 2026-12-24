@@ -14,6 +14,9 @@ import (
 // Neither mutations to the source Config nor mutations to values returned by
 // Snapshot accessors affect its policy decisions.
 type Snapshot struct {
+	profile string
+	// base is the top level, for a profile's snapshot.
+	base              *Snapshot
 	uids              []uint32
 	protectedBranches []string
 	api               string
@@ -28,6 +31,7 @@ type Snapshot struct {
 	aws     []AWSProfile
 	awsByID map[string]AWSProfile
 
+	globalPaths []string
 	globalAnon  bool
 	globalReads []apipolicy.ReadLayer
 	fields      map[string]bool
@@ -47,6 +51,7 @@ func (c *Config) Snapshot() *Snapshot {
 		c = &Config{}
 	}
 	s := &Snapshot{
+		profile:           c.profile,
 		uids:              slices.Clone(c.UIDs),
 		protectedBranches: slices.Clone(c.ProtectedBranches),
 		api:               c.API(),
@@ -58,6 +63,9 @@ func (c *Config) Snapshot() *Snapshot {
 		awsByID:           make(map[string]AWSProfile, len(c.AWS)),
 		exact:             map[string]*compiledRepo{},
 		wild:              map[string]*compiledRepo{},
+	}
+	if c.base != nil {
+		s.base = c.base.Snapshot()
 	}
 	for _, p := range s.aws {
 		s.awsByID[p.Name] = p
@@ -80,6 +88,7 @@ func (c *Config) Snapshot() *Snapshot {
 	globalRead := readLayer("global", s.allow, s.deny)
 	s.globalReads = []apipolicy.ReadLayer{globalRead}
 	globalPaths := slices.Clone(c.ProtectedPaths)
+	s.globalPaths = globalPaths
 
 	wildRaw := map[string]*Repo{}
 	exactRaw := map[string]*Repo{}
@@ -145,8 +154,19 @@ func (s *Snapshot) Allowed(repo gitref.Repo) (Rule, bool) {
 	return Rule{
 		Write: e.rule.Write,
 		Ops:   e.rule.Ops,
-		Paths: slices.Clone(e.rule.Paths),
+		Paths: append(s.basePaths(repo), e.rule.Paths...),
 	}, true
+}
+
+// basePaths are the top level's protected paths in repo, for a profile.
+func (s *Snapshot) basePaths(repo gitref.Repo) []string {
+	if s.base == nil {
+		return nil
+	}
+	if e := s.base.entry(repo); e != nil {
+		return slices.Clone(e.rule.Paths)
+	}
+	return slices.Clone(s.base.globalPaths)
 }
 
 // Anonymous reports whether anonymous reads/fetches are allowed for repo

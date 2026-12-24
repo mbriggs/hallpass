@@ -46,6 +46,8 @@ type AWSCred struct {
 
 // Status describes the running broker.
 type Status struct {
+	// Profile is the one whose socket answered, or "" for the top level.
+	Profile string             `json:"profile,omitempty"`
 	Token   *CredStatus        `json:"token,omitempty"`
 	SSH     *CredStatus        `json:"ssh,omitempty"`
 	Signing *CredStatus        `json:"signing,omitempty"`

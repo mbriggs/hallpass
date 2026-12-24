@@ -56,6 +56,12 @@ Maintenance, as root:
   policy show [OWNER/REPO]             list the operations and what's in effect
   ledger add OWNER/REPO BRANCH COMMIT  let agents update a branch they didn't create, at COMMIT
   ledger list OWNER/REPO               list the branches agents may update
+  profile add NAME --uid N [--signing] [--aws NAME] [--shared-uid]
+                                       give some agents a policy and sockets of their own,
+                                       like those in a container
+  profile list | profile remove NAME
+  --profile NAME COMMAND               run allow, disallow, policy, or ledger on a profile,
+                                       or gh, status, doctor, or aws through its sockets
   log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]
                                        what agents asked for and what was refused,
                                        routine status checks hidden; --all shows them.
@@ -69,7 +75,12 @@ func main() {
 	// git runs gpg.ssh.program without arguments of its own, so signing has
 	// its own name: a link to this binary.
 	if filepath.Base(os.Args[0]) == "hallpass-sign" {
-		if err := signCmd(os.Args[1:]); err != nil {
+		// A bad profile name must not mean the top level, which may sign.
+		_, err := config.ClientProfile()
+		if err == nil {
+			err = signCmd(os.Args[1:])
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "hallpass:", err)
 			os.Exit(1)
 		}
@@ -79,8 +90,12 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	cmd, args := os.Args[1], os.Args[2:]
-	var err error
+	profile, argv, err := takeProfile(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hallpass:", err)
+		os.Exit(2)
+	}
+	cmd, args := argv[0], argv[1:]
 	switch cmd {
 	case "serve":
 		err = serve(args)
@@ -101,17 +116,19 @@ func main() {
 	case "aws":
 		err = awsCmd(args)
 	case "allow":
-		err = allow(args)
+		err = allow(profile, args)
 	case "disallow":
-		err = disallow(args)
+		err = disallow(profile, args)
 	case "policy":
-		err = policyCmd(args)
+		err = policyCmd(profile, args)
+	case "profile":
+		err = profileCmd(args)
 	case "status":
 		err = status(args)
 	case "doctor":
 		err = doctor(args)
 	case "ledger":
-		err = ledger(args)
+		err = ledger(profile, args)
 	case "log":
 		err = logCmd(args)
 	case "skills":
@@ -232,6 +249,9 @@ func status(args []string) error {
 	}
 	var failed []string
 	fmt.Printf("broker:   running at %s\n", socket)
+	if st.Profile != "" {
+		fmt.Printf("profile:  %s\n", st.Profile)
+	}
 	line := func(name string, c *wire.CredStatus, describe func(*wire.CredStatus) string) {
 		switch {
 		case c == nil:
@@ -293,7 +313,7 @@ func status(args []string) error {
 		}
 	}
 	if len(st.Repos) == 0 {
-		fmt.Printf("repos:    none allowed yet. Add some: sudo %s allow OWNER/REPO\n", system.Binary)
+		fmt.Printf("repos:    none allowed yet. Add some: sudo %s allow OWNER/REPO\n", command(st.Profile))
 	} else {
 		fmt.Printf("repos:    %s\n", strings.Join(st.Repos, ", "))
 	}

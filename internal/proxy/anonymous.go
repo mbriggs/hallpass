@@ -25,7 +25,7 @@ func (s *Server) serveAnonymous(w http.ResponseWriter, r *http.Request, path str
 		return
 	}
 	copyHeaders(up.Header, r.Header, "Accept", "User-Agent", "X-GitHub-Api-Version", "If-None-Match", "Time-Zone")
-	// No Authorization header, and no noteRate: the anonymous limit is the
+	// No Authorization header, and no rates.note: the anonymous limit is the
 	// machine's address's, not the token's.
 	resp, err := s.upstream.Do(up)
 	if err != nil {

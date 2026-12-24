@@ -99,6 +99,10 @@ func writeAWSList(socket string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if resp.Status != nil && len(resp.Status.AWS) == 0 && resp.Status.Profile != "" {
+		fmt.Fprintf(errOut, "The %s profile has no AWS profiles. Name some in its aws list in %s.\n", resp.Status.Profile, config.Path)
+		return nil
+	}
 	if resp.Status == nil || len(resp.Status.AWS) == 0 {
 		fmt.Fprintf(errOut, "No AWS profiles configured. Add one: sudo %s aws add NAME --role-arn ARN\n", system.Binary)
 		return nil

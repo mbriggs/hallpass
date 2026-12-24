@@ -345,8 +345,8 @@ func (s *Server) serveAnonymous(repo gitref.Repo, gitProtocol, why string, in *b
 		log = log.With("now", now.String())
 	}
 	if err != nil {
-		log.Warn("refused", "reason", err.Error())
-		_ = o.frame(wire.FrameStderr, []byte("hallpass: "+err.Error()+"\n"))
+		log.Warn("refused", "reason", s.cfg.Advise(err.Error()))
+		o.say(err.Error())
 		_ = o.frame(wire.FrameExit, []byte{1})
 		return
 	}

@@ -34,5 +34,7 @@ if echo "$st" | grep -q "^token:    classic PAT for verifier" && echo "$st" | gr
   ok "status --check: token and SSH key confirmed with the fake, signing key loaded"
 else bad "status --check:"; echo "$st" | sed 's/^/      /'; fi
 
-grep -qF '"level":"ERROR"' "$S/evidence/broker.log" && bad "broker.log has errors: $(grep -F '"level":"ERROR"' "$S/evidence/broker.log" | tail -1)" || ok "broker.log has no errors"
+# The profile-broken case makes one error on purpose.
+errors=$(grep -F '"level":"ERROR"' "$S/evidence/broker.log" | grep -vF "a profile's sockets didn't open" | tail -1)
+[ -n "$errors" ] && bad "broker.log has errors: $errors" || ok "broker.log has no errors"
 exit $fail

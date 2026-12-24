@@ -474,8 +474,8 @@ A new block needs a harm like these. If an agent could do nothing with
 something, hallpass allows it.
 
 The broker checks each client's uid against `uids` in the config, from the
-kernel's peer credentials. The git config applies to everyone on the machine,
-so hallpass suits a machine with one user.
+kernel's peer credentials. The git config applies to everyone on the machine.
+To give some agents a different policy, see [Profiles](#profiles).
 
 ### Reads without the token
 
@@ -531,6 +531,88 @@ entry:
 ```sh
 sudo /opt/hallpass/bin/hallpass policy deny anonymous
 ```
+
+## Profiles
+
+A profile gives some agents a policy of their own, like those in a container
+or under another user. Each has its own sockets, and the socket a request
+arrives on picks the policy, so an agent can't ask for another one.
+
+```sh
+sudo /opt/hallpass/bin/hallpass profile add ci --uid 2001
+sudo /opt/hallpass/bin/hallpass --profile ci allow acme/widgets
+sudo /opt/hallpass/bin/hallpass --profile ci policy deny pr.create
+/opt/hallpass/bin/hallpass profile list
+```
+
+A new profile has no repos, doesn't sign, and gets no AWS sessions. Add
+`--signing` or `--aws NAME` to give it those. From the top level it takes:
+
+- the GitHub token and SSH key, so GitHub sees every profile as you
+- `protected_branches`, and `protected_paths`, including those of the
+  top-level entry for the same repo. A profile adds to these and can't remove
+  any.
+- the top level's own `deny` list, but not a deny on one of its repos. To undo
+  one, allow the same name in the profile.
+
+It doesn't take the top level's repos or allows. A repo you list in a profile
+is writable there unless you add `--read`, whatever the top level says.
+
+Each profile keeps its own record of the branches its agents made, so they
+can't move another profile's. `push.mine`, `push.any`, and `push.default`
+still reach shared branches, because those go by the PR or the branch, not by
+who made it. The same goes for PRs, issues, and comments: agents may edit ones
+you wrote, and every profile's are yours to GitHub. `profile remove` deletes the sockets and the record, and a new
+profile with the same name gets neither. That goes by the `id` that
+`profile add` writes, so give a `[[profile]]` you write by hand one too.
+
+### In a container on Linux
+
+Mount the profile's socket directory as `/run/hallpass`, and nothing else from
+`/run/hallpass*`:
+
+```sh
+docker run --user 2001 \
+  --mount type=bind,src=/run/hallpass-profiles/ci,dst=/run/hallpass,readonly \
+  --mount type=bind,src=/opt/hallpass,dst=/opt/hallpass,readonly \
+  --mount type=bind,src=/etc/hallpass/gitconfig,dst=/etc/hallpass/gitconfig,readonly \
+  --mount type=bind,src=/etc/hallpass/gh,dst=/etc/hallpass/gh,readonly \
+  --env GIT_CONFIG_SYSTEM=/etc/hallpass/gitconfig \
+  IMAGE
+```
+
+`--mount` fails when the directory is missing, where `-v` would make an empty
+one. The directory is there once the broker has started, which a container
+that starts at boot has to wait for. Mount the directory and not the sockets in it, which the broker replaces
+when it restarts.
+
+Leave the rest of `/etc/hallpass` out. `hallpass.toml` has no secrets, but it
+names every repo and AWS role in every policy. `policy show` and `doctor` need
+it, so run those on the host. With `--signing`, mount
+`/etc/hallpass/signing.pub` too.
+
+`--uid` is the uid the host sees. With a user namespace, as in rootless
+Docker or Podman, that isn't the one inside the container: look at a process
+in the container with `ps -o uid` on the host.
+
+When the container runs as your own uid, the uid check can't tell its agents
+from yours, and only the mounts keep them apart. Pass `--shared-uid` to accept
+that. It doesn't hold for a container that can reach the host's files or the
+Docker socket. Agents outside the container can also use the profile's
+sockets, so don't allow a profile what you wouldn't allow them.
+
+The profile signs nothing by default, but the git config turns signing on
+where the machine has a signing key. Without `--signing`, also run
+`git config --global commit.gpgsign false` in the container.
+
+Docker Desktop on macOS runs containers in a virtual machine, which can't
+connect to the Mac's sockets, so this doesn't work there.
+
+### Under another user
+
+Set `HALLPASS_PROFILE=ci` in that user's environment. git and `hallpass gh`
+then use the profile's sockets. The variable only says where to connect. The
+broker still checks the uid.
 
 ## Use your own credentials
 
@@ -647,6 +729,10 @@ Run `hallpass help` for the full list. Root commands go through
 | `disallow OWNER/REPO` | root | Removes an allowlist entry |
 | `policy allow\|deny\|reset OP... [--repo OWNER/REPO]` | root | Changes what agents may do, everywhere or in one entry |
 | `policy show [OWNER/REPO]` | you | Lists the operations and protected paths, or what's in effect in one repo |
+| `profile add NAME --uid N [--signing] [--aws NAME] [--shared-uid]` | root | Gives some agents a policy and sockets of their own. See [Profiles](#profiles) |
+| `profile list` | you | Lists the profiles, their repos, and where their sockets are |
+| `profile remove NAME` | root | Removes a profile, its sockets, and its record of branches |
+| `--profile NAME COMMAND` | as COMMAND | Runs `allow`, `disallow`, `policy`, or `ledger` on a profile, or `gh`, `status`, `doctor`, or `aws` through its sockets |
 | `log --summary` | you | Counts refusals by category since startup |
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |

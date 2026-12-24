@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -22,7 +23,14 @@ type rate struct {
 	reset     time.Time
 }
 
-func (s *Server) noteRate(resp *http.Response) {
+// Rates is what's left of the token's limits. Servers that use one token share
+// one, since GitHub counts their requests together.
+type Rates struct {
+	mu   sync.Mutex
+	left map[string]rate
+}
+
+func (r *Rates) note(resp *http.Response) {
 	// Searches have limits of their own, of 30 and 10 a minute, that say
 	// nothing about the hourly ones.
 	res := resp.Header.Get("X-RateLimit-Resource")
@@ -38,21 +46,24 @@ func (s *Server) noteRate(resp *http.Response) {
 		return
 	}
 	reset := time.Unix(sec, 0)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	// Answers to concurrent requests arrive out of order. An older hour's says
 	// nothing now, and within one hour the count only falls. GitHub can give
 	// one hour's reset a second apart in two answers.
-	if old, ok := s.rates[res]; ok && (reset.Before(old.reset) || reset.Before(old.reset.Add(time.Minute)) && old.remaining < rem) {
+	if old, ok := r.left[res]; ok && (reset.Before(old.reset) || reset.Before(old.reset.Add(time.Minute)) && old.remaining < rem) {
 		return
 	}
-	s.rates[res] = rate{rem, reset}
+	if r.left == nil {
+		r.left = map[string]rate{}
+	}
+	r.left[res] = rate{rem, reset}
 }
 
-// rateLow reports whether the limit res is down to the user's reserve.
-func (s *Server) rateLow(res string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.rates[res]
-	return ok && time.Now().Before(r.reset) && r.remaining < rateReserve
+// low reports whether the limit res is down to the user's reserve.
+func (r *Rates) low(res string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, ok := r.left[res]
+	return ok && time.Now().Before(l.reset) && l.remaining < rateReserve
 }

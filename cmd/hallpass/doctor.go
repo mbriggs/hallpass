@@ -29,7 +29,7 @@ import (
 // up. status --check covers the broker's credentials and GitHub. doctor
 // changes nothing.
 func doctor(args []string) error {
-	d := &checkup{out: os.Stdout}
+	d := &checkup{out: os.Stdout, ghConfig: system.GHConfig}
 	d.run()
 	if d.failed > 0 {
 		return fmt.Errorf("%d checks failed", d.failed)
@@ -42,6 +42,8 @@ type checkup struct {
 	failed int
 	cfg    *config.Config
 	st     *wire.Status
+	// ghConfig is the gh config directory for this client's sockets.
+	ghConfig string
 }
 
 func (d *checkup) okf(format string, a ...any) { fmt.Fprintf(d.out, "ok    "+format+"\n", a...) }
@@ -67,8 +69,18 @@ func (d *checkup) run() {
 		return
 	}
 	d.cfg = cfg
+	if profile, _ := config.ClientProfile(); profile != "" {
+		d.ghConfig = system.GHConfigDir(profile)
+	}
 	if !d.broker() {
 		return
+	}
+	// In a container the mount picks the profile, so only the broker knows.
+	if p := d.st.Profile; p != "" {
+		if d.cfg, err = cfg.ForProfile(p); err != nil {
+			d.failf("", "%s doesn't match the running broker: %v", config.Path, err)
+			return
+		}
 	}
 	d.gits()
 	d.overrides()
@@ -222,8 +234,8 @@ func (d *checkup) gh() {
 	if d.cfg.Token == nil {
 		return
 	}
-	if _, err := os.Stat(system.GHConfig + "/config.yml"); err != nil {
-		d.failf("rerun sudo "+system.Binary+" install", "%s/config.yml is missing", system.GHConfig)
+	if _, err := os.Stat(d.ghConfig + "/config.yml"); err != nil {
+		d.failf("rerun sudo "+system.Binary+" install", "%s/config.yml is missing", d.ghConfig)
 		return
 	}
 	if _, err := realGH(); err != nil {
@@ -236,7 +248,7 @@ func (d *checkup) gh() {
 			d.warnf("%s is set. hallpass gh drops it, but plain gh would use it instead of the broker", v)
 		}
 	}
-	if dir := os.Getenv("GH_CONFIG_DIR"); dir != "" && dir != system.GHConfig {
+	if dir := os.Getenv("GH_CONFIG_DIR"); dir != "" && dir != d.ghConfig {
 		d.warnf("GH_CONFIG_DIR is %s, so plain gh uses that config, not the broker", dir)
 	}
 }

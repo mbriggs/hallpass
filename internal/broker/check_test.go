@@ -25,6 +25,7 @@ func TestStatusChecksDontAddUp(t *testing.T) {
 	}
 	var clock atomic.Int64
 	now := func() time.Time { return time.Unix(clock.Load(), 0) }
+	srv.now = now
 	check := func() {
 		st, err := srv.checks.get(now, 5*time.Second, func(ctx context.Context) *wire.Status { return srv.status(ctx, true) })
 		if err != nil || st.SSH.Login != "mbriggs" {
@@ -50,7 +51,7 @@ func TestStatusChecksDontAddUp(t *testing.T) {
 // A slow check lets go of the clients waiting for it, turns away more than a
 // few, and still answers whoever asks once it's done.
 func TestSlowCheckLetsClientsGo(t *testing.T) {
-	c := checker{waits: make(chan struct{}, 1)}
+	c := checker[*wire.Status]{waits: make(chan struct{}, 1)}
 	finish := make(chan struct{})
 	slow := func(context.Context) *wire.Status { <-finish; return &wire.Status{Version: "x"} }
 	left := make(chan error, 1)

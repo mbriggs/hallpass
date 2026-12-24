@@ -188,6 +188,7 @@ func removeGitConfig() {
 		_ = os.Remove(p)
 	}
 	_ = os.RemoveAll(GHConfig)
+	_ = os.RemoveAll(profileGH)
 }
 
 func removeBinary() error {

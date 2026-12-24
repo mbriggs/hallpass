@@ -85,6 +85,9 @@ func (s *Server) awsCred(profile string, log *slog.Logger) wire.Response {
 	p, ok := s.cfg.AWSProfile(profile)
 	if !ok {
 		log.Warn("refused", "op", "aws-cred", "profile", profile, "reason", "unknown AWS profile")
+		if in := s.cfg.Profile(); in != "" {
+			return wire.Response{Error: fmt.Sprintf("the %s profile has no AWS profile named %q. To give it one, add the name to its aws list in %s", in, profile, config.Path)}
+		}
 		return wire.Response{Error: fmt.Sprintf("no AWS profile named %q. Add one: sudo /opt/hallpass/bin/hallpass aws add %s --role-arn ARN", profile, profile)}
 	}
 	if prob := s.awsProblem(profile); prob != "" {

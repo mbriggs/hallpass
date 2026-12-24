@@ -45,18 +45,22 @@ func Install(cfg *config.Config) error {
 		return err
 	}
 	// systemd won't start a socket for a service that's already running, so
-	// stop the broker first. The sockets start it again on the next
-	// connection, with the new binary and config.
-	if err := run("systemctl", "stop", "hallpass.service"); err != nil {
+	// stop the broker first, and the sockets with it, or a client connecting
+	// now would start it again. It comes back with the new binary and config.
+	if err := run("systemctl", append([]string{"stop", "hallpass.service"}, sockets...)...); err != nil {
 		return err
 	}
-	return run("systemctl", append([]string{"enable", "--now"}, sockets...)...)
+	if err := run("systemctl", append([]string{"enable", "--now"}, sockets...)...); err != nil {
+		return err
+	}
+	return run("systemctl", "enable", "--now", "hallpass.service")
 }
 
-// Restart makes a running broker pick up a new binary, config, or key. A
-// broker that isn't running starts on its next connection.
+// Restart makes the broker pick up a new binary, config, or key. Before
+// install there's no broker to restart.
 func Restart() error {
-	if exec.Command("systemctl", "is-active", "--quiet", "hallpass.service").Run() == nil {
+	if exec.Command("systemctl", "is-enabled", "--quiet", "hallpass.service").Run() == nil ||
+		exec.Command("systemctl", "is-active", "--quiet", "hallpass.service").Run() == nil {
 		return run("systemctl", "restart", "hallpass.service")
 	}
 	return nil
@@ -109,6 +113,10 @@ func Uninstall(purge bool) error {
 		return err
 	}
 	_ = run("systemctl", "daemon-reload")
+	// The unit keeps this directory when the broker stops.
+	if err := os.RemoveAll("/run/hallpass-profiles"); err != nil {
+		return err
+	}
 	removeGitConfig()
 	if err := removeBinary(); err != nil {
 		return err

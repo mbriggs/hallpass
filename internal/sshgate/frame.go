@@ -34,6 +34,16 @@ func ParseCommand(cmd string) (service string, repo gitref.Repo, err error) {
 type out struct {
 	mu sync.Mutex
 	w  io.Writer
+	// advise fits the command a refusal suggests to the policy that refused.
+	advise func(string) string
+}
+
+// say tells the user why hallpass refused or couldn't go on.
+func (o *out) say(msg string) {
+	if o.advise != nil {
+		msg = o.advise(msg)
+	}
+	_ = o.frame(wire.FrameStderr, []byte("hallpass: "+msg+"\n"))
 }
 
 // frame writes data in as many frames as it takes, since GitHub's ref list

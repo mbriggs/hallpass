@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/system"
 )
 
@@ -15,7 +16,15 @@ import (
 // every request over the broker's socket, and the broker adds the token. Any
 // token in the environment is dropped, so gh can't use one directly.
 func gh(args []string) error {
-	if _, err := os.Stat(system.GHConfig + "/config.yml"); err != nil {
+	profile, err := config.ClientProfile()
+	if err != nil {
+		return err
+	}
+	dir := system.GHConfigDir(profile)
+	if _, err := os.Stat(dir + "/config.yml"); err != nil {
+		if profile != "" {
+			return fmt.Errorf("gh has no config for profile %s. The profile doesn't exist, or this machine has no token", profile)
+		}
 		return fmt.Errorf("gh through hallpass needs a token, and this machine has none. Get one: sudo %s login", system.Binary)
 	}
 	if handled, err := ghAuth(args, os.Stdin, os.Stdout, os.Stderr); handled {
@@ -27,11 +36,11 @@ func gh(args []string) error {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = ghEnv(os.Environ())
+	cmd.Env = ghEnv(os.Environ(), dir)
 	return cmd.Run()
 }
 
-func ghEnv(env []string) []string {
+func ghEnv(env []string, dir string) []string {
 	drop := map[string]bool{
 		"GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_ENTERPRISE_TOKEN": true,
 		"GITHUB_ENTERPRISE_TOKEN": true, "GH_HOST": true, "GH_CONFIG_DIR": true,
@@ -43,7 +52,7 @@ func ghEnv(env []string) []string {
 			out = append(out, kv)
 		}
 	}
-	return append(out, "GH_CONFIG_DIR="+system.GHConfig, "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1")
+	return append(out, "GH_CONFIG_DIR="+dir, "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1")
 }
 
 // realGH finds gh on PATH, skipping anything that resolves to hallpass and

@@ -34,7 +34,7 @@ func (s *Server) OwnPR(ctx context.Context, repo gitref.Repo, branch, tip string
 		return false
 	}
 	defer resp.Body.Close()
-	s.noteRate(resp)
+	s.rates.note(resp)
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
@@ -78,7 +78,7 @@ func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err 
 		return false, false, err
 	}
 	defer resp.Body.Close()
-	s.noteRate(resp)
+	s.rates.note(resp)
 	if resp.StatusCode != http.StatusOK {
 		return false, false, errors.New("GitHub answered " + resp.Status)
 	}
