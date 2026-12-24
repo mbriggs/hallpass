@@ -196,7 +196,7 @@ func removable(cfg *config.Config, match string) bool {
 		return false
 	}
 	e := cfg.Repos[i]
-	return len(e.Allow)+len(e.Deny)+len(e.ProtectedPaths) == 0 && e.Access == cfg.Repos[w].Access
+	return len(e.Allow)+len(e.Deny)+len(e.ProtectedPaths)+len(e.Collections) == 0 && e.Access == cfg.Repos[w].Access
 }
 
 // entry is the index of the allowlist entry with match, or -1.
@@ -242,16 +242,23 @@ func policyShow(profile string, args []string) error {
 			fmt.Printf("\nAPI reads, every repo:%s\n", api)
 		}
 		for _, r := range cfg.Repos {
-			if len(r.Allow)+len(r.Deny) == 0 {
+			if len(r.Allow)+len(r.Deny)+len(r.Collections) == 0 {
 				continue
 			}
 			fmt.Printf("\n%s:", r.Match)
+			for _, name := range r.Collections {
+				fmt.Printf(" %s", name)
+			}
 			for _, g := range r.Allow {
 				fmt.Printf(" +%s", g)
 			}
 			for _, g := range r.Deny {
 				fmt.Printf(" -%s", g)
 			}
+		}
+		if len(cfg.Collections) > 0 {
+			fmt.Println("\n\nCollections:")
+			printCollections(os.Stdout, top)
 		}
 		fmt.Println()
 		fmt.Println("Hard denies, like secrets, settings, and workflow edits, aren't operations or API reads, so no policy allows them.")

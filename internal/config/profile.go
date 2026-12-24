@@ -76,14 +76,17 @@ func (c *Config) Rules(name string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.rules(), nil
+	return p.rules(c), nil
 }
 
-func (p *Profile) rules() *Config {
+// rules is p's lists as a config of their own. Collections come from c, for
+// the entries that use them, and SetRules doesn't store them.
+func (p *Profile) rules(c *Config) *Config {
 	return &Config{
 		profile: p.Name, UIDs: p.UIDs,
 		ProtectedBranches: p.ProtectedBranches, ProtectedPaths: p.ProtectedPaths,
 		Allow: p.Allow, Deny: p.Deny, Repos: p.Repos,
+		Collections: c.Collections,
 	}
 }
 
@@ -106,8 +109,9 @@ func (c *Config) ForProfile(name string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := p.rules()
+	out := p.rules(c)
 	out.base = c
+	out.revision = c.revision
 	out.UIDs = slices.Clone(p.UIDs)
 	out.ProtectedBranches = slices.Concat(c.ProtectedBranches, p.ProtectedBranches)
 	out.Deny = slices.Clone(p.Deny)
@@ -156,7 +160,7 @@ func (c *Config) validateProfiles() error {
 		if err := c.checkSharedUIDs(p); err != nil {
 			return err
 		}
-		if err := p.rules().Validate(); err != nil {
+		if err := p.rules(c).Validate(); err != nil {
 			return fmt.Errorf("profile %s: %w", p.Name, err)
 		}
 	}

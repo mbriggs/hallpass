@@ -181,3 +181,30 @@ func TestGraphQLFieldGrants(t *testing.T) {
 		t.Errorf("hop refusal: %v", err)
 	}
 }
+
+// Allowing a route that shows files opens the ones a later layer denies only
+// when that layer allows the route too.
+func TestLaterContentsDenyHoldsOverAllowedFileRoute(t *testing.T) {
+	t.Parallel()
+	open := ReadLayer{From: "open", Allow: []string{"pulls/#/files", "pulls/#"}}
+	shut := ReadLayer{From: "shut", Deny: []string{"contents/secrets/**"}}
+	both := ReadLayer{From: "both", Allow: open.Allow, Deny: shut.Deny}
+	repo := gitref.Repo{Owner: "acme", Name: "widgets"}
+	for _, tt := range []struct {
+		name   string
+		layers []ReadLayer
+		want   bool
+	}{
+		{"allow, then deny", []ReadLayer{open, shut}, false},
+		{"deny, then allow", []ReadLayer{shut, open}, true},
+		{"one list", []ReadLayer{both}, true},
+	} {
+		g := &Grants{Reads: func(gitref.Repo) []ReadLayer { return tt.layers }}
+		for _, rest := range [][]string{{"pulls", "1", "files"}, {"pulls", "1"}} {
+			on, _, chosen := g.readOn(repo, rest, true)
+			if !on || chosen != tt.want {
+				t.Errorf("%s, %v: on %v, chosen %v, want %v", tt.name, rest, on, chosen, tt.want)
+			}
+		}
+	}
+}

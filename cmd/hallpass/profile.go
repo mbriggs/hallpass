@@ -45,7 +45,7 @@ func takeProfile(argv []string) (profile string, rest []string, err error) {
 		return "", nil, err
 	}
 	switch rest[0] {
-	case "allow", "disallow", "policy", "ledger", "grant", "revoke":
+	case "allow", "disallow", "policy", "ledger", "grant", "revoke", "collection":
 		return name, rest, nil
 	case "aws":
 		// The keys behind AWS profiles are the machine's.

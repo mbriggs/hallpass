@@ -16,8 +16,10 @@ import (
 // Snapshot accessors affect its policy decisions.
 type Snapshot struct {
 	profile string
-	timed   map[string][]compiledGrant
-	now     func() time.Time
+	// revision is Config.Revision.
+	revision string
+	timed    map[string][]compiledGrant
+	now      func() time.Time
 	// base is the top level, for a profile's snapshot.
 	base              *Snapshot
 	uids              []uint32
@@ -58,6 +60,7 @@ func (c *Config) Snapshot() *Snapshot {
 	}
 	s := &Snapshot{
 		profile:           c.profile,
+		revision:          c.revision,
 		timed:             compileTimed(c),
 		now:               time.Now,
 		uids:              slices.Clone(c.UIDs),
@@ -93,8 +96,7 @@ func (c *Config) Snapshot() *Snapshot {
 
 	globalOps := opsFromDecisions(c.decide(nil, nil, nil))
 	s.globalAnon = globalOps.Has(op.Anonymous)
-	globalRead := readLayer("global", s.allow, s.deny)
-	s.globalReads = []apipolicy.ReadLayer{globalRead}
+	s.globalReads = cloneReadLayers(c.readLayers(nil, nil))
 	globalPaths := slices.Clone(c.ProtectedPaths)
 	s.globalPaths = globalPaths
 
@@ -113,37 +115,26 @@ func (c *Config) Snapshot() *Snapshot {
 		}
 	}
 
-	for owner, w := range wildRaw {
-		ds := c.decide(w, nil, nil)
-		ops := opsFromDecisions(ds)
-		paths := concatStrings(globalPaths, w.ProtectedPaths)
-		s.wild[owner] = &compiledRepo{
-			rule:   Rule{Write: w.Access != "read", Ops: ops, Paths: paths},
-			denied: deniedBy(ds),
-			anon:   ops.Has(op.Anonymous),
-			reads:  []apipolicy.ReadLayer{globalRead, readLayer(w.Match, w.Allow, w.Deny)},
-		}
-	}
-
-	for key, ex := range exactRaw {
-		owner, _, _ := strings.Cut(key, "/")
-		w := wildRaw[owner]
+	compile := func(w, ex, access *Repo) *compiledRepo {
 		ds := c.decide(w, ex, nil)
 		ops := opsFromDecisions(ds)
-		reads := []apipolicy.ReadLayer{globalRead}
-		paths := globalPaths
-		if w != nil {
-			reads = append(reads, readLayer(w.Match, w.Allow, w.Deny))
-			paths = concatStrings(paths, w.ProtectedPaths)
+		paths := slices.Clone(globalPaths)
+		for _, l := range c.entryPaths(w, ex) {
+			paths = append(paths, l.Paths...)
 		}
-		reads = append(reads, readLayer(ex.Match, ex.Allow, ex.Deny))
-		paths = concatStrings(paths, ex.ProtectedPaths)
-		s.exact[key] = &compiledRepo{
-			rule:   Rule{Write: ex.Access != "read", Ops: ops, Paths: paths},
+		return &compiledRepo{
+			rule:   Rule{Write: access.Access != "read", Ops: ops, Paths: paths},
 			denied: deniedBy(ds),
 			anon:   ops.Has(op.Anonymous),
-			reads:  reads,
+			reads:  cloneReadLayers(c.readLayers(w, ex)),
 		}
+	}
+	for owner, w := range wildRaw {
+		s.wild[owner] = compile(w, nil, w)
+	}
+	for key, ex := range exactRaw {
+		owner, _, _ := strings.Cut(key, "/")
+		s.exact[key] = compile(wildRaw[owner], ex, ex)
 	}
 
 	s.fields = compileFields(s.allow, s.deny)
@@ -213,6 +204,9 @@ func (s *Snapshot) Grants() *apipolicy.Grants {
 		},
 	}
 }
+
+// Revision identifies the config file this came from.
+func (s *Snapshot) Revision() string { return s.revision }
 
 // API returns the GitHub API base URL with any trailing slash removed.
 func (s *Snapshot) API() string { return s.api }
@@ -325,17 +319,8 @@ func cloneRepos(repos []Repo) []Repo {
 			Allow:          slices.Clone(r.Allow),
 			Deny:           slices.Clone(r.Deny),
 			ProtectedPaths: slices.Clone(r.ProtectedPaths),
+			Collections:    slices.Clone(r.Collections),
 		}
 	}
-	return out
-}
-
-func concatStrings(a, b []string) []string {
-	if len(a) == 0 && len(b) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(a)+len(b))
-	out = append(out, a...)
-	out = append(out, b...)
 	return out
 }

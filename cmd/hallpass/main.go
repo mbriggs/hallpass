@@ -54,6 +54,13 @@ Maintenance, as root:
   policy allow|deny|reset OP... [--repo OWNER/REPO]
                                        change what agents may do, everywhere or in one repo
   policy show [OWNER/REPO]             list the operations and what's in effect
+  collection add|remove NAME | collection list
+  collection allow|deny|reset NAME OP... | collection protect|unprotect NAME PATH...
+                                       keep a policy that many repos can use
+  collection use|drop NAME OWNER/REPO...
+                                       put it on repos, or take it off
+  apply PLAN [--dry-run] [--json]      review and make the changes the Mac app planned
+  config                               print the config and what it comes to, as JSON
   grant OWNER/REPO OP... --for 2h      allow something in one repo for a while
   revoke OWNER/REPO [OP...]            end a temporary grant early
   ledger add OWNER/REPO BRANCH COMMIT  let agents update a branch they didn't create, at COMMIT
@@ -62,8 +69,8 @@ Maintenance, as root:
                                        give some agents a policy and sockets of their own,
                                        like those in a container
   profile list | profile remove NAME
-  --profile NAME COMMAND               run allow, disallow, policy, grant, revoke, or
-                                       ledger on a profile,
+  --profile NAME COMMAND               run allow, disallow, policy, grant, revoke,
+                                       ledger, or collection use|drop on a profile,
                                        or gh, status, doctor, or aws through its sockets
   log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]
                                        what agents asked for and what was refused,
@@ -124,6 +131,12 @@ func main() {
 		err = disallow(profile, args)
 	case "policy":
 		err = policyCmd(profile, args)
+	case "collection":
+		err = collectionCmd(profile, args)
+	case "apply":
+		err = applyCmd(args)
+	case "config":
+		err = configCmd(args)
 	case "grant":
 		err = grantCmd(profile, args)
 	case "revoke":
@@ -199,7 +212,7 @@ func install(args []string) error {
 			return err
 		}
 	}
-	if err := system.Install(cfg); err != nil {
+	if err := cfg.Publish(config.Path, func() error { return system.Install(cfg) }); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Installed %s and started the broker.\n", system.Binary)

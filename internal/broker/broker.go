@@ -335,7 +335,7 @@ func (s *Server) sign(data []byte, log *slog.Logger) wire.Response {
 // ctx ends.
 func (s *Server) status(ctx context.Context, check bool) *wire.Status {
 	cfg := s.cfg
-	st := &wire.Status{Profile: cfg.Profile(), Checked: check, Version: s.version, Binary: s.binary}
+	st := &wire.Status{Profile: cfg.Profile(), Checked: check, Version: s.version, Binary: s.binary, Config: cfg.Revision()}
 	var asks sync.WaitGroup
 	defer asks.Wait()
 	if t := cfg.Token(); t != nil {
@@ -365,6 +365,9 @@ func (s *Server) status(ctx context.Context, check bool) *wire.Status {
 		e := r.Match
 		if r.Access == "read" {
 			e += " (read)"
+		}
+		if len(r.Collections) > 0 {
+			e += " (uses " + strings.Join(r.Collections, ", ") + ")"
 		}
 		if ops := opChanges(r.Allow, r.Deny); ops != "" {
 			e += " (" + ops + ")"

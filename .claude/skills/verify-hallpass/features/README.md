@@ -55,6 +55,7 @@ answers 429.
   through the control socket and fake STS endpoint.
 - [Temporary grants](./grants.md): something allowed in one repo until a set
   time.
+- [Collections](./collections.md): a policy that several repos use by name.
 - [Profiles](./profiles.md): a policy and sockets of their own for some
   agents, and what one can't reach of the top level's.
 - [Status](./status.md): `hallpass status`, `--check`, `--json`, and the

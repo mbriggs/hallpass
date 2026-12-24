@@ -141,15 +141,16 @@ func awsAdd(args []string) error {
 	if err := candidate.Validate(); err != nil {
 		return err
 	}
-	cfg, err := config.Load(config.Path)
-	if err != nil {
-		return err
-	}
 	src, err := readAWSSourceCreds(os.Stdin, os.Stderr)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	// After the prompt, since another command may change the config during it.
+	cfg, err := config.Load(config.Path)
+	if err != nil {
+		return err
+	}
 
 	return storeAWSProfile(cfg, candidate, src)
 }

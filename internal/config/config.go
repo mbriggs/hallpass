@@ -7,12 +7,11 @@ package config
 
 import (
 	"fmt"
+	"github.com/BurntSushi/toml"
 	"os"
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/BurntSushi/toml"
 
 	"github.com/mbriggs/hallpass/internal/apipolicy"
 	"github.com/mbriggs/hallpass/internal/gitref"
@@ -90,8 +89,13 @@ type Config struct {
 	AWS   []AWSProfile `toml:"aws,omitempty"`
 	// Profiles are policies of their own, each on its own sockets.
 	Profiles []Profile `toml:"profile,omitempty"`
+	// Collections are the named policies that repo entries, in any profile,
+	// can use.
+	Collections []Collection `toml:"collection,omitempty"`
 	// Timed are grants that end by themselves.
 	Timed []TimedGrant `toml:"grant,omitempty"`
+	// path and revision are the file this was loaded from.
+	path, revision string
 	// profile is which of them this config is for, when ForProfile or
 	// Rules made it.
 	profile string
@@ -141,6 +145,9 @@ type Repo struct {
 	Deny  []Grant `toml:"deny,omitempty"`
 	// ProtectedPaths add to the global ones for the repos this entry covers.
 	ProtectedPaths []string `toml:"protected_paths,omitempty"`
+	// Collections are named policies that apply here, before this entry's own
+	// lists.
+	Collections []string `toml:"collections,omitempty"`
 }
 
 // Grant is one entry of an allow or deny list:
@@ -235,22 +242,21 @@ type PathLayer struct {
 // adds to the ones before it, and none removes a path, so a narrower entry
 // can't open what a broader one protects.
 func (c *Config) PathLayers(repo gitref.Repo) []PathLayer {
+	return c.pathLayers(repo.String())
+}
+
+// pathLayers is PathLayers for a match, as entriesFor takes it.
+func (c *Config) pathLayers(match string) []PathLayer {
 	var ls []PathLayer
 	global := "global"
 	if c.base != nil {
-		ls = c.base.PathLayers(repo)
+		ls = c.base.pathLayers(match)
 		global = "profile " + c.profile
 	}
 	if len(c.ProtectedPaths) > 0 {
 		ls = append(ls, PathLayer{global, c.ProtectedPaths})
 	}
-	wild, exact := c.entries(repo)
-	for _, e := range []*Repo{wild, exact} {
-		if e != nil && len(e.ProtectedPaths) > 0 {
-			ls = append(ls, PathLayer{e.Match, e.ProtectedPaths})
-		}
-	}
-	return ls
+	return append(ls, c.entryPaths(c.entriesFor(match))...)
 }
 
 // Anonymous reports whether the broker may send a read it doesn't cover to
@@ -277,8 +283,8 @@ func (c *Config) Decide(repo gitref.Repo) (ds []Decision, ok bool) {
 	return c.decide(wild, exact, c.timed(repo, time.Now())), wild != nil || exact != nil
 }
 
-// decide applies the layers in order: defaults, temporary grants, global,
-// owner/*, exact. The last layer that names an operation decides it.
+// decide applies the defaults, then temporary grants, then what the user wrote
+// (see layers). The last layer that names an operation decides it.
 func (c *Config) decide(wild, exact *Repo, timed []TimedGrant) []Decision {
 	ds := make([]Decision, len(op.All))
 	at := map[op.Op]int{}
@@ -305,28 +311,32 @@ func (c *Config) decide(wild, exact *Repo, timed []TimedGrant) []Decision {
 	for _, g := range timed {
 		apply(g.from(), g.Allow, nil)
 	}
-	apply("global", c.Allow, c.Deny)
-	for _, e := range []*Repo{wild, exact} {
-		if e != nil {
-			apply(e.Match, e.Allow, e.Deny)
-		}
+	for _, l := range c.layers(wild, exact) {
+		apply(l.from, l.allow, l.deny)
 	}
 	return ds
 }
 
 // entries finds the "owner/*" and exact entries covering repo.
 func (c *Config) entries(repo gitref.Repo) (wild, exact *Repo) {
+	return c.entriesFor(repo.String())
+}
+
+// entriesFor finds the entries covering match, which is "owner/name", or
+// "owner/*" for the repos that have no exact entry.
+func (c *Config) entriesFor(match string) (wild, exact *Repo) {
+	wantOwner, wantName, _ := strings.Cut(match, "/")
 	for i := range c.Repos {
 		e := &c.Repos[i]
 		owner, name, _ := strings.Cut(e.Match, "/")
-		if !strings.EqualFold(owner, repo.Owner) {
+		if !strings.EqualFold(owner, wantOwner) {
 			continue
 		}
 		switch {
-		case strings.EqualFold(name, repo.Name):
-			exact = e
 		case name == "*":
 			wild = e
+		case strings.EqualFold(name, wantName):
+			exact = e
 		}
 	}
 	return wild, exact
@@ -342,13 +352,15 @@ func (c *Config) API() string {
 // Load reads the config. A missing file is an empty config: the broker runs
 // and refuses everything until root adds credentials.
 func Load(path string) (*Config, error) {
-	var c Config
-	md, err := toml.DecodeFile(path, &c)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &c, nil
-		}
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
+	}
+	// For a missing file b is empty, which decodes to an empty config.
+	c := Config{path: path, revision: revisionOf(b)}
+	md, err := toml.Decode(string(b), &c)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := checkKeys(md.Undecoded()); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -370,17 +382,6 @@ func (c *Config) Grants() *apipolicy.Grants {
 		return append(layers, c.readLayers(c.entries(repo))...)
 	}
 	return g
-}
-
-// readLayers are the read lists the user wrote, broadest first.
-func (c *Config) readLayers(wild, exact *Repo) []apipolicy.ReadLayer {
-	layers := []apipolicy.ReadLayer{readLayer("global", c.Allow, c.Deny)}
-	for _, e := range []*Repo{wild, exact} {
-		if e != nil {
-			layers = append(layers, readLayer(e.Match, e.Allow, e.Deny))
-		}
-	}
-	return layers
 }
 
 func compileFields(allow, deny []Grant) map[string]bool {
@@ -413,14 +414,11 @@ func readLayer(from string, allow, deny []Grant) apipolicy.ReadLayer {
 	return l
 }
 
-// Write saves the config root-owned and world-readable, through a temp file
+// save writes the config root-owned and world-readable, through a temp file
 // so a reader never sees half of it. It drops temporary grants that have ended.
-func (c *Config) Write(path string) error {
+func (c *Config) save(path string) error {
 	c.Timed = c.LiveTimed(time.Now())
 	if err := c.Validate(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dirOf(path), 0o755); err != nil { //nolint:gosec // clients read the config as any user; it holds no secrets
 		return err
 	}
 	tmp := path + ".tmp"
@@ -430,7 +428,8 @@ func (c *Config) Write(path string) error {
 		return err
 	}
 	fmt.Fprintln(f, "# Written by hallpass. Holds no secrets. Edit it with hallpass allow,")
-	fmt.Fprintln(f, "# disallow, policy, login, install-pat, ssh-key, signing-key, and aws, as root.")
+	fmt.Fprintln(f, "# disallow, policy, collection, login, install-pat, ssh-key, signing-key,")
+	fmt.Fprintln(f, "# and aws, as root.")
 	if err := toml.NewEncoder(f).Encode(c); err != nil {
 		f.Close()
 		return err
@@ -438,13 +437,13 @@ func (c *Config) Write(path string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
-}
-
-func dirOf(path string) string {
-	i := strings.LastIndexByte(path, '/')
-	if i <= 0 {
-		return "/"
+	b, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
 	}
-	return path[:i]
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	c.path, c.revision = path, revisionOf(b)
+	return nil
 }
