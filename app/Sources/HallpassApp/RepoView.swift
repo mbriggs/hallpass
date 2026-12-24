@@ -6,102 +6,165 @@ struct RepoView: View {
     var key: EntryKey
     var repo: Repo
     var config: Config
-    @State private var filter = Filter.all
 
-    enum Filter: String, CaseIterable {
-        case all = "All"
-        case allowed = "Allowed"
-        case changed = "Not Default"
-    }
-
-    private var branches: [BranchLayer] { config.policies.first { $0.profile == key.profile }?.branches ?? [] }
-    private var isEdited: Bool { !store.draft.isEmpty }
+    private var branches: [String] { config.policies.first { $0.profile == key.profile }?.branches.flatMap(\.patterns) ?? [] }
 
     var body: some View {
-        Form {
-            Section {
-                if store.collections.isEmpty {
-                    HStack {
-                        Text("Create a collection to use the same policy on many repositories.").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("New Collection…") { store.isNaming = true }
+        Page(title: repo.match) {
+            Glyph(repo.match, size: 28)
+        } under: {
+            Text(about)
+        } actions: {
+        } lead: {
+            if !store.draft.isEmpty { Note("Your changes aren't counted here until you apply them.", ink: Theme.care) }
+            Part("Changed from the defaults", spacing: 0) {
+                if repo.changed.isEmpty { Note("Nothing, so agents get what's below.") }
+                ForEach(repo.changed, id: \.name) { d in
+                    DecisionRow(decision: d, source: d.from == repo.match ? nil : source(d.from, on: repo.match), operation: operation(d.name))
+                }
+            }
+            if !repo.reads.isEmpty { reads }
+        } rest: {
+            Part(repo.write ? "Defaults" : "Defaults, with read-only access") {
+                HStack(alignment: .top, spacing: 36) {
+                    column("Agents may", repo.standard.filter(\.on), "checkmark", Theme.allowed)
+                    column("Agents may not", repo.standard.filter { !$0.on }, "minus", Theme.muted)
+                }
+            }
+        } rail: {
+            collections
+            Part("Protected branches") { Names(all: branches) }
+            Part("Protected paths", spacing: 10) {
+                ForEach(Array(repo.paths.enumerated()), id: \.offset) { _, layer in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Note(source(layer.from, on: repo.match))
+                        Names(all: layer.paths ?? [])
                     }
                 }
-                ForEach(store.collections) { c in
-                    Toggle(isOn: Binding { store.isUsing(c.name, on: key) } set: { store.use(c.name, on: key, $0) }) {
-                        Text(c.name)
-                        Text(summary(c)).font(.caption).foregroundStyle(.secondary)
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    if !repo.paths.isEmpty { Note("Always") }
+                    Names(all: config.builtInPaths)
                 }
-            } header: {
-                Text("Collections")
-            } footer: {
+            }
+        }
+    }
+
+    private var about: String {
+        var parts = [repo.write ? "Read and write" : "Read only"]
+        if !key.profile.isEmpty { parts.append("in profile \(key.profile)") }
+        let access = parts.joined(separator: " ")
+        if repo.isWildcard { return "\(access). Applies to every \(repo.owner) repository, though one with its own entry can override it." }
+        return repo.coveredBy.isEmpty ? access : "\(access). Covered by \(repo.coveredBy)."
+    }
+
+    private func operation(_ name: String) -> HallpassCore.Operation? { config.operations.first { $0.name == name } }
+
+    private func column(_ title: String, _ all: [Decision], _ symbol: String, _ ink: Color) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .bold)).foregroundStyle(ink).accessibilityHidden(true)
+                Text(title).font(.ui(13, 600)).foregroundStyle(Theme.muted)
+            }
+            .padding(.bottom, 1).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            if all.isEmpty { Text("Nothing").foregroundStyle(Theme.muted) }
+            ForEach(all, id: \.name) { d in
+                let o = operation(d.name)
+                Text(sentence(o?.does ?? d.name)).font(.ui(13)).fixedSize(horizontal: false, vertical: true)
+                    .help([d.name, o?.harm ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var reads: some View {
+        Part("API reads", spacing: 14) {
+            ForEach(Array(repo.reads.enumerated()), id: \.offset) { _, layer in
+                VStack(alignment: .leading, spacing: 5) {
+                    if repo.reads.count > 1 || layer.from != repo.match { Note(source(layer.from, on: repo.match)) }
+                    ForEach(layer.allow ?? [], id: \.self) { Route(name: $0, on: true) }
+                    ForEach(layer.deny ?? [], id: \.self) { Route(name: $0, on: false) }
+                }
+            }
+            if repo.reads.count > 1 { Note("Where two cover the same read, the lower one wins. Within one, a denial wins.") }
+        }
+    }
+
+    private var collections: some View {
+        Part("Collections", spacing: 4) {
+            if store.collections.isEmpty {
+                Note("A collection is one policy that many repositories can use.")
+                Button("New collection…") { store.isNaming = true }.buttonStyle(FlatButton(look: .plain))
+            }
+            ForEach(store.collections) { c in
+                Check(isOn: Binding { store.isUsing(c.name, on: key) } set: { store.use(c.name, on: key, $0) }) {
+                    Text(c.name).font(.ui(13.5, 540))
+                    Note(summary(c))
+                }
+            }
+            // Only worth saying where there's something for them to win over.
+            if !store.collections.isEmpty {
                 if !repo.allow.isEmpty || !repo.deny.isEmpty {
-                    note("This repository also sets \((repo.allow + repo.deny).joined(separator: ", ")) itself, which wins over its collections.")
+                    Note("What's set here wins over a collection.").padding(.top, 4)
                 } else if !repo.coveredBy.isEmpty {
-                    note("\(repo.coveredBy) covers this repository. Adding a collection here gives it an entry of its own.")
-                }
-            }
-
-            Section {
-                ForEach(shown, id: \.name) { d in
-                    DecisionRow(decision: d, match: repo.match, operation: config.operations.first { $0.name == d.name })
-                }
-            } header: {
-                HStack {
-                    Text("What Agents May Do")
-                    Spacer()
-                    Picker("Show", selection: $filter) {
-                        ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
-            } footer: {
-                if isEdited { note("This doesn't include your changes yet. Review them to see what they do.") }
-            }
-
-            if !repo.reads.isEmpty {
-                Section {
-                    ForEach(Array(repo.reads.enumerated()), id: \.offset) { _, l in
-                        LabeledContent(source(l.from, on: repo.match)) {
-                            VStack(alignment: .trailing) {
-                                ForEach(l.allow ?? [], id: \.self) { Label($0, systemImage: "checkmark") }
-                                ForEach(l.deny ?? [], id: \.self) { Label($0, systemImage: "xmark").foregroundStyle(.red) }
-                            }
-                            .font(.callout.monospaced())
-                        }
-                    }
-                } header: {
-                    Text("API Reads")
-                } footer: {
-                    note("Where two cover the same read, the lower one wins. Within one, a denial wins.")
-                }
-            }
-            Section("Protected From Pushes") {
-                LabeledContent("Always", value: config.builtInPaths.joined(separator: ", "))
-                ForEach(Array(repo.paths.enumerated()), id: \.offset) { _, l in
-                    LabeledContent(source(l.from, on: repo.match), value: (l.paths ?? []).joined(separator: ", "))
-                }
-                ForEach(branches, id: \.from) { b in
-                    LabeledContent("Branches, \(source(b.from, on: repo.match).lowercased())", value: b.patterns.joined(separator: ", "))
+                    Note("Turning one on gives this repository an entry of its own.").padding(.top, 4)
                 }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle(repo.match)
-        .navigationSubtitle((repo.write ? "Read and write" : "Read only") + (key.profile.isEmpty ? "" : ", profile \(key.profile)"))
     }
+}
 
-    private var shown: [Decision] {
-        switch filter {
-        case .all: repo.operations
-        case .allowed: repo.operations.filter(\.on)
-        case .changed: repo.operations.filter { $0.from != "default" }
+/// An API route, and whether agents may read it.
+struct Route: View {
+    var name: String
+    var on: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            StateMark(on: on)
+            Text(name.hasPrefix("read:") ? String(name.dropFirst(5)) : name).font(.code()).textSelection(.enabled)
         }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StateMark: View {
+    var on: Bool
+
+    var body: some View {
+        Image(systemName: on ? "checkmark" : "minus").font(.system(size: 11, weight: .bold))
+            .foregroundStyle(on ? Theme.allowed : Theme.failed).frame(width: 14).accessibilityLabel(on ? "Allowed" : "Not allowed")
+    }
+}
+
+/// Something that isn't as hallpass has it by default: what it is, what could
+/// come of it, and which setting decided.
+struct DecisionRow: View {
+    var decision: Decision
+    /// Nil when it's this repository's own setting, as most are.
+    var source: String?
+    var operation: HallpassCore.Operation?
+
+    private var title: String {
+        let does = operation?.does ?? decision.name
+        return decision.on ? sentence(does) : "May not \(does)"
     }
 
-    private func note(_ s: String) -> some View {
-        Text(s).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            StateMark(on: decision.on)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(title).font(.ui(14, 560)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Text(decision.name).font(.code(11.5)).foregroundStyle(Theme.muted).textSelection(.enabled).fixedSize()
+                }
+                if decision.on, let harm = operation?.harm, !harm.isEmpty { Note(harm).frame(maxWidth: 560, alignment: .leading) }
+                if let source { Text(source).font(.ui(12.5, 560)).foregroundStyle(Theme.muted) }
+            }
+        }
+        .padding(.vertical, 11)
+        .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -119,34 +182,13 @@ func summary(_ c: PolicyCollection) -> String {
 func source(_ from: String, on match: String) -> String {
     switch from {
     case "default": return "Default"
-    case "global": return "Every repository"
+    case "global": return "Set for every repository"
     case match: return "Set here"
     default: break
     }
-    guard let c = from.wholeMatch(of: /the (.+) collection on (.+)/) else { return from }
-    return c.2 == match ? "\(c.1) collection" : "\(c.1) collection on \(c.2)"
-}
-
-struct DecisionRow: View {
-    var decision: Decision
-    var match: String
-    var operation: HallpassCore.Operation?
-
-    var body: some View {
-        LabeledContent {
-            Text(source(decision.from, on: match)).font(.callout)
-        } label: {
-            Label {
-                Text(sentence(operation?.does ?? decision.name))
-                Text(decision.name).font(.caption.monospaced())
-            } icon: {
-                Image(systemName: decision.on ? "checkmark.circle.fill" : "minus.circle")
-                    .foregroundStyle(decision.on ? Color.green : .secondary)
-                    .accessibilityLabel(decision.on ? "Allowed" : "Not allowed")
-            }
-        }
-        .help(operation?.harm ?? "")
-    }
+    if from.hasPrefix("a temporary grant") { return sentence(String(from.dropFirst(2))) }
+    guard let c = from.wholeMatch(of: /the (.+) collection on (.+)/) else { return "From \(from)" }
+    return c.2 == match ? "From the \(c.1) collection" : "From the \(c.1) collection on \(c.2)"
 }
 
 func sentence(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }

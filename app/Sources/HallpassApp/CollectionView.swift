@@ -9,107 +9,92 @@ struct CollectionView: View {
     @State private var newPath = ""
     @State private var isRemoving = false
 
-    @State private var tab = Tab.repositories
-
-    enum Tab: String, CaseIterable {
-        case repositories = "Repositories"
-        case policy = "Policy"
-    }
-
     private var uses: [EntryKey] { store.draft.uses(of: collection.name, in: config) }
-    private var isEmpty: Bool { collection.says(sameAs: PolicyCollection(name: collection.name)) }
 
     var body: some View {
-        Form {
-            Section {
-                Text(summary(collection)).foregroundStyle(isEmpty ? .secondary : .primary)
-                Picker("Show", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented).labelsHidden()
-            }
-            switch tab {
-            case .repositories: repositories
-            case .policy: policy
-            }
-        }
-        .formStyle(.grouped)
-        .onAppear { if isEmpty { tab = .policy } }
-        .navigationTitle(collection.name)
-        .navigationSubtitle(uses.count == 1 ? "Used by 1 repository entry" : "Used by \(uses.count) repository entries")
-        .toolbar {
-            Button("Remove Collection", systemImage: "trash") { isRemoving = true }
+        Page(title: collection.name) {
+            Image(systemName: "square.stack").font(.system(size: 25, weight: .medium))
+        } under: {
+            Text(uses.isEmpty ? "A collection no repository uses yet" : "A collection on \(uses.count) allowlist \(uses.count == 1 ? "entry" : "entries")")
+        } actions: {
+            Button("Remove…") { isRemoving = true }
+        } lead: {
+        } rest: {
+            operations
+            reads
+            paths
+        } rail: {
+            repositories
         }
         .confirmationDialog("Remove \(collection.name)?", isPresented: $isRemoving) {
             Button("Remove", role: .destructive) { store.remove(collection.name) }
         } message: {
-            Text("This takes it off \(uses.count) repository entries. Nothing changes until you review and apply it.")
+            Text((uses.isEmpty ? "No repository uses it." : "This takes it off \(uses.map(\.words).formatted()).") + " Nothing changes until you review and apply it.")
         }
     }
 
-    @ViewBuilder private var policy: some View {
-        Section {
-            ForEach(config.operations) { o in
-                SettingRow(operation: o, setting: binding(o.name))
+    private var operations: some View {
+        Part("What agents may do", spacing: 22) {
+            Note("Not set leaves an operation to the repository's other settings. When two collections on a repository disagree, Deny wins.")
+            ForEach(Topic.allCases, id: \.self) { topic in
+                let all = config.operations.filter { Topic($0.name) == topic }
+                if !all.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(topic.rawValue).font(.ui(13, 600)).foregroundStyle(Theme.muted).padding(.bottom, 5).accessibilityAddTraits(.isHeader)
+                        ForEach(all) { SettingRow(operation: $0, setting: binding($0.name)) }
+                    }
+                }
             }
-        } header: {
-            Text("What Agents May Do")
-        } footer: {
-            Text("Not Set leaves an operation to the repository's other settings. When two collections on a repository disagree, Deny wins.")
-                .font(.caption).foregroundStyle(.secondary)
         }
+    }
 
-        Section {
+    private var reads: some View {
+        Part("API reads", spacing: 6) {
+            Note("A route under a repository. # is a number, * is one name, and a final ** is the rest.")
             ForEach(collection.reads, id: \.self) { r in
-                HStack {
-                    Text(r.dropFirst(5)).font(.body.monospaced())
+                HStack(spacing: 10) {
+                    Text(r.dropFirst(5)).font(.code(12.5))
                     Spacer()
-                    SettingPicker(setting: binding(r), offersUnset: false)
+                    SettingMenu(label: r, setting: binding(r), offersUnset: false)
                     removeButton("Remove \(r)") { edit { $0.set(r, to: .unset) } }
                 }
             }
-            AddRow(prompt: "deployments/#", text: $newRead) { route in
+            AddRow(label: "API read", prompt: "deployments/#", text: $newRead) { route in
                 let route = route.hasPrefix("read:") ? route : "read:" + route
                 edit { $0.set(route, to: .allow) }
             }
-        } header: {
-            Text("API Reads")
-        } footer: {
-            Text("A route under a repository. # is a number, * is one name, and a final ** is the rest.")
-                .font(.caption).foregroundStyle(.secondary)
         }
+    }
 
-        Section("Paths Agents Can't Change") {
+    private var paths: some View {
+        Part("Protected paths", spacing: 6) {
+            Note("Files and folders agents can't change in a push.")
             ForEach(collection.protectedPaths, id: \.self) { p in
-                HStack {
-                    Text(p).font(.body.monospaced())
+                HStack(spacing: 10) {
+                    Text(p).font(.code(12.5))
                     Spacer()
                     removeButton("Remove \(p)") { edit { c in c.protectedPaths.removeAll { $0 == p } } }
                 }
             }
-            AddRow(prompt: "scripts/deploy.sh", text: $newPath) { p in
+            AddRow(label: "Path", prompt: "scripts/deploy.sh", text: $newPath) { p in
                 edit { c in if !c.protectedPaths.contains(p) { c.protectedPaths.append(p) } }
             }
         }
     }
 
-    @ViewBuilder private var repositories: some View {
+    private var repositories: some View {
         ForEach(config.policies) { policy in
-            Section(policy.profile.isEmpty ? "Used By" : "Used By, Profile \(policy.profile)") {
+            Part(policy.profile.isEmpty ? "Repositories" : "Repositories in profile \(policy.profile)", spacing: 0) {
                 ForEach(keys(policy.profile), id: \.self) { key in
-                    Toggle(isOn: Binding { uses.contains(key) } set: { store.use(collection.name, on: key, $0) }) {
-                        Text(key.match)
+                    Check(isOn: Binding { uses.contains(key) } set: { store.use(collection.name, on: key, $0) }) {
+                        Text(key.match).font(.ui(13.5, uses.contains(key) ? 560 : 420))
                         if let repo = config.repo(key) {
-                            if !repo.write { Text("Read only, so allowing writes does nothing").font(.caption).foregroundStyle(.secondary) }
-                            if !repo.coveredBy.isEmpty {
-                                Text("Turning this on gives it an entry of its own, apart from \(repo.coveredBy)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let clash = clash(repo) { Text(clash).font(.caption).foregroundStyle(.orange) }
+                            if !repo.write { Note("Read only, so allowing writes does nothing") }
+                            if !repo.coveredBy.isEmpty { Note("Turning this on gives it an entry of its own, apart from \(repo.coveredBy)") }
+                            if let clash = clash(repo) { Note(clash, ink: Theme.care) }
                         }
-                        if let denied = denied(key) { Text(denied).font(.caption).foregroundStyle(.orange) }
-                        if !uses.contains(key), let owner = inherited(key) {
-                            Text("Gets it from \(owner)").font(.caption).foregroundStyle(.secondary)
-                        }
+                        if let denied = denied(key) { Note(denied, ink: Theme.care) }
+                        if !uses.contains(key), let owner = inherited(key) { Note("Gets it from \(owner)") }
                     }
                 }
             }
@@ -156,7 +141,10 @@ struct CollectionView: View {
     }
 
     private func removeButton(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: "minus.circle", action: action).labelStyle(.iconOnly).buttonStyle(.borderless)
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted).frame(width: 24, height: 24).contentShape(.rect)
+        }
+        .buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 }
 
@@ -165,34 +153,42 @@ struct SettingRow: View {
     @Binding var setting: Setting
 
     var body: some View {
-        LabeledContent {
-            SettingPicker(setting: $setting)
-        } label: {
-            Text(sentence(operation.does))
-            Text(operation.name + (operation.default ? ", on by default" : ", off by default")).font(.caption.monospaced())
-            if setting == .allow, !operation.harm.isEmpty {
-                Text(operation.harm).font(.caption).foregroundStyle(.orange)
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sentence(operation.does)).font(.ui(13.5, setting == .unset ? 420 : 560)).fixedSize(horizontal: false, vertical: true)
+                if setting == .allow, !operation.harm.isEmpty { Note(operation.harm) }
             }
+            Spacer(minLength: 0)
+            if setting == .unset { Text(operation.default ? "On by default" : "Off by default").font(.ui(12.5)).foregroundStyle(Theme.muted).fixedSize() }
+            // A menu sits a point below the baseline it reports.
+            SettingMenu(label: operation.does, setting: $setting).offset(y: -1)
         }
-        .help(operation.harm)
+        .padding(.vertical, 5)
+        .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
+        .help([operation.name, operation.harm].filter { !$0.isEmpty }.joined(separator: "\n"))
     }
 }
 
-struct SettingPicker: View {
+struct SettingMenu: View {
+    var label: String
     @Binding var setting: Setting
     var offersUnset = true
 
     var body: some View {
-        Picker("Setting", selection: $setting) {
-            if offersUnset { Text("Not Set").tag(Setting.unset) }
-            Text("Allow").tag(Setting.allow)
-            Text("Deny").tag(Setting.deny)
+        QuietMenu(label: label, all: offersUnset ? [.unset, .allow, .deny] : [.allow, .deny], value: $setting,
+                  ink: setting == .allow ? Theme.allowed : setting == .deny ? Theme.failed : Theme.muted) {
+            switch $0 {
+            case .unset: "Not set"
+            case .allow: "Allow"
+            case .deny: "Deny"
+            }
         }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        .frame(width: 74, alignment: .trailing)
     }
 }
 
 struct AddRow: View {
+    var label: String
     var prompt: String
     @Binding var text: String
     var add: (String) -> Void
@@ -200,10 +196,11 @@ struct AddRow: View {
     private var value: String { text.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
-        HStack {
-            TextField("Add", text: $text, prompt: Text(prompt)).font(.body.monospaced()).labelsHidden().onSubmit(submit)
-            Button("Add", action: submit).disabled(value.isEmpty)
+        HStack(spacing: 8) {
+            Field(label: label, prompt: prompt, text: $text, isCode: true, submit: submit).frame(maxWidth: 340)
+            Button("Add", action: submit).buttonStyle(FlatButton()).disabled(value.isEmpty)
         }
+        .padding(.top, 4)
     }
 
     private func submit() {

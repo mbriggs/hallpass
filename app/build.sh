@@ -9,6 +9,7 @@ swift build -c "$config" --product Hallpass
 # Built and signed elsewhere, so a failed build leaves the last good one.
 stage=$(mktemp -d)
 mkdir -p "$stage/Hallpass.app/Contents/MacOS"
+cp -R Resources "$stage/Hallpass.app/Contents/Resources"
 cp "$(swift build -c "$config" --show-bin-path)/Hallpass" "$stage/Hallpass.app/Contents/MacOS/Hallpass"
 cp Info.plist "$stage/Hallpass.app/Contents/Info.plist"
 codesign --force --sign - --options runtime --entitlements Hallpass.entitlements "$stage/Hallpass.app"
