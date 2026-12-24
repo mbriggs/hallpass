@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -484,77 +483,4 @@ func (s *Server) resolve(ctx context.Context, ids []string) (map[string]apipolic
 		out[ids[i]] = apipolicy.Node{Type: n.Typename, Repo: repo, Authored: n.ViewerDidAuthor} //nolint:gosec // the length check above makes len(ids) == len(r.Data.Nodes)
 	}
 	return out, nil
-}
-
-// authored reports whether the token's user wrote the object at path, and
-// whether it's a PR, which GitHub also serves on the issues routes.
-func (s *Server) authored(ctx context.Context, path string) (ok, isPR bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.API()+path, nil)
-	if err != nil {
-		return false, false, err
-	}
-	auth, hasAuth := s.authHeader()
-	if !hasAuth {
-		return false, false, errors.New("hallpass has no GitHub token available")
-	}
-	req.Header.Set("Authorization", auth)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "hallpass")
-	resp, err := s.upstream.Do(req)
-	if err != nil {
-		return false, false, err
-	}
-	defer resp.Body.Close()
-	s.noteRate(resp)
-	if resp.StatusCode != http.StatusOK {
-		return false, false, errors.New("GitHub answered " + resp.Status)
-	}
-	var obj struct {
-		User struct{ Login string } `json:"user"`
-		// An issue that is a PR has a pull_request object.
-		PullRequest *struct{} `json:"pull_request"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&obj); err != nil {
-		return false, false, err
-	}
-	login := s.cfg.TokenLogin()
-	if login == "" || obj.User.Login == "" {
-		return false, false, errors.New("missing author or token login")
-	}
-	return strings.EqualFold(obj.User.Login, login), obj.PullRequest != nil, nil
-}
-
-// storageHosts are where GitHub redirects downloads of run logs, artifacts,
-// and release assets. The URLs are signed, so they need no token. codeload
-// serves the tarballs and zipballs an anonymous read redirects to. An entry
-// with a leading dot matches the hosts under it, and one without matches
-// only itself.
-var storageHosts = []string{".actions.githubusercontent.com", ".blob.core.windows.net", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "codeload.github.com"}
-
-func storageHost(host string) bool {
-	return slices.ContainsFunc(storageHosts, func(h string) bool {
-		if strings.HasPrefix(h, ".") {
-			return strings.HasSuffix(host, h)
-		}
-		return host == h
-	})
-}
-
-func (s *Server) followStorage(ctx context.Context, loc string) (*http.Response, error) {
-	u, err := url.Parse(loc)
-	if err != nil || u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
-		return nil, errors.New("GitHub redirected somewhere hallpass doesn't follow")
-	}
-	// The slash keeps out hosts that start with the API's, like
-	// api.github.com.evil.example and api.github.com@evil.example.
-	if !storageHost(u.Hostname()) && !strings.HasPrefix(loc, s.cfg.API()+"/") {
-		return nil, errors.New("GitHub redirected to " + u.Hostname() + ", which hallpass doesn't follow")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "hallpass")
-	// A separate client, so the token can't follow.
-	return s.storage.Do(req)
 }
