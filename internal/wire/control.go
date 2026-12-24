@@ -63,6 +63,9 @@ type Status struct {
 	// its executable, so a client can tell it's running an old install.
 	Version string `json:"version,omitempty"`
 	Binary  string `json:"binary,omitempty"`
+	// Config is the revision of the config the broker runs, so a client can
+	// tell when the file has changed since.
+	Config string `json:"config,omitempty"`
 }
 
 // AWSProfileStatus describes one brokered AWS profile.

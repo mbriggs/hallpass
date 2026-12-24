@@ -39,8 +39,8 @@ func login(args []string) error {
 	if err := system.RequireRoot("login"); err != nil {
 		return err
 	}
-	cfg, err := config.Load(config.Path)
-	if err != nil {
+	// A config that doesn't load would waste the wait.
+	if _, err := config.Load(config.Path); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -59,7 +59,34 @@ GitHub will show this as GitHub CLI asking for the repo scope. Waiting...
 	if err != nil {
 		return err
 	}
-	return storeToken(cfg, token, "login", *newLogin, *keepOld)
+	// Another command may have changed the config during the wait.
+	cfg, err := config.Load(config.Path)
+	if err == nil {
+		err = storeToken(cfg, token, "login", *newLogin, *keepOld)
+	}
+	if _, saved := errors.AsType[savedError](err); err != nil && !saved {
+		// Nothing else knows this token, and it doesn't expire.
+		revokeUnused(token)
+	}
+	return err
+}
+
+// revokeUnused revokes a token that login got and couldn't store, unless the
+// config already points at the same one.
+func revokeUnused(token string) {
+	if cfg, err := config.Load(config.Path); err != nil || (cfg.Token != nil && sameToken(cfg.Token, token)) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "The new token wasn't stored or revoked. Revoke it at %s/settings/applications.\n", webURL)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := github.Revoke(ctx, httpClient, "https://api.github.com", token); err != nil {
+		fmt.Fprintf(os.Stderr, "The new token wasn't stored, and revoking it failed (%v). Revoke it at %s/settings/applications.\n", err, webURL)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "The new token wasn't stored, so hallpass revoked it.")
 }
 
 // installPAT stores a classic PAT the user created. It reads the token from
@@ -71,10 +98,6 @@ func installPAT(args []string) error {
 	keepOld := fs.Bool("keep-old", false, "don't revoke the token this replaces")
 	fs.Parse(args)
 	if err := system.RequireRoot("install-pat"); err != nil {
-		return err
-	}
-	cfg, err := config.Load(config.Path)
-	if err != nil {
 		return err
 	}
 	host, _ := os.Hostname()
@@ -98,6 +121,11 @@ Paste the token (it won't echo): `, webURL, host)
 			return errors.New("no token on stdin")
 		}
 		token = line
+	}
+	// After the prompt, since another command may change the config during it.
+	cfg, err := config.Load(config.Path)
+	if err != nil {
+		return err
 	}
 	return storeToken(cfg, strings.TrimSpace(token), "pat", *newLogin, *keepOld)
 }
@@ -310,17 +338,27 @@ func keyCommand(kind string, args []string) error {
 // commit writes the config, regenerates the git and gh config from it, and
 // restarts the broker so it loads the change.
 func commit(cfg *config.Config) error {
-	if err := cfg.Write(config.Path); err != nil {
-		return notWrittenError{err}
+	saved := false
+	err := cfg.Commit(config.Path, func() error {
+		saved = true
+		if err := system.WriteClientConfig(cfg); err != nil {
+			return err
+		}
+		return system.Restart()
+	})
+	switch {
+	case err == nil:
+		return nil
+	case saved:
+		return savedError{fmt.Errorf("%w. The config is saved; rerun sudo %s install", err, system.Binary)}
 	}
-	if err := system.WriteClientConfig(cfg); err != nil {
-		return fmt.Errorf("%w. The config is saved; rerun sudo %s install", err, system.Binary)
-	}
-	if err := system.Restart(); err != nil {
-		return fmt.Errorf("%w. The config is saved; rerun sudo %s install", err, system.Binary)
-	}
-	return nil
+	return notWrittenError{err}
 }
+
+// savedError means commit failed after the config changed.
+type savedError struct{ error }
+
+func (e savedError) Unwrap() error { return e.error }
 
 // notWrittenError means commit failed before the config changed.
 type notWrittenError struct{ error }

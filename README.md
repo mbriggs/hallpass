@@ -289,7 +289,8 @@ hallpass policy show mbriggs/dots     # what's in effect there, and which layer 
 ```
 
 The layers apply in order: the defaults, then the global lists, then the
-`OWNER/*` entry, then the exact entry. The most specific layer that names an
+`OWNER/*` entry, then the exact entry. An entry's
+[collections](#collections) come just before its own lists. The most specific layer that names an
 operation decides it.
 
 If `--repo OWNER/NAME` has no entry of its own but `OWNER/*` covers it,
@@ -342,6 +343,35 @@ GraphQL: hallpass: agents may not merge PRs or add them to the merge queue in ac
 
 The settings live in `/etc/hallpass/hallpass.toml` as `allow` and `deny`
 lists, at the top level and on each `[[repo]]`.
+
+### Collections
+
+A collection is a named policy that many repos can use:
+
+```sh
+sudo /opt/hallpass/bin/hallpass collection add trusted
+sudo /opt/hallpass/bin/hallpass collection allow trusted pr.merge labels
+sudo /opt/hallpass/bin/hallpass collection protect trusted infra
+sudo /opt/hallpass/bin/hallpass collection use trusted mbriggs/dots mbriggs/hallpass
+hallpass collection list
+```
+
+It holds operations, `read:` routes, and protected paths. Repos refer to it by
+name, so changing it changes every repo that uses it, in every profile. Each
+command shows what agents gain and lose in each repo, and asks before it
+changes anything.
+
+An entry's collections apply just before its own lists, so the entry can
+override them. Their order doesn't matter: when two disagree, deny wins. A
+collection doesn't add a repo to the allowlist, and it can't make a read-only
+repo writable. You can't remove one that a repo still uses.
+
+`hallpass config` prints the config as JSON, with what it comes to in each
+entry. `hallpass apply PLAN` makes a set of collection changes that a program
+prepared. Root works out and shows what the plan does, because an agent
+running as you could have changed the file. The plan is refused if the config
+has changed since it was made. An agent that can type into your terminal
+could still answer the question.
 
 ### Temporary grants
 
@@ -464,8 +494,9 @@ entire answer.
 Denying reads of any contents path, like `read:contents/secrets/**`, also
 closes the other API routes to that repository's files, since the broker
 can't tell which file they'd show: code search, files over GraphQL, blobs,
-READMEs, comparisons, and the patches in a commit or a PR. It doesn't change
-what git can fetch.
+READMEs, comparisons, and the patches in a commit or a PR. A policy can still
+allow one of those routes, in the same list as the deny or a more specific one.
+It doesn't change what git can fetch.
 
 No name adds a write. These reads stay closed whatever the policy says, and
 the refusal gives the reason:
@@ -744,13 +775,20 @@ Run `hallpass help` for the full list. Root commands go through
 | `allow OWNER/REPO [--read]` | root | Lets agents use a repo, or `OWNER/*` |
 | `disallow OWNER/REPO` | root | Removes an allowlist entry |
 | `policy allow\|deny\|reset OP... [--repo OWNER/REPO]` | root | Changes what agents may do, everywhere or in one entry |
+| `collection add\|remove NAME` | root | Creates or removes a [collection](#collections) |
+| `collection allow\|deny\|reset NAME OP...` | root | Changes what a collection says, in every repo that uses it |
+| `collection protect\|unprotect NAME PATH...` | root | Changes the paths a collection protects |
+| `collection use\|drop NAME OWNER/REPO...` | root | Puts a collection on repos, or takes it off |
+| `collection list` | you | Lists the collections, what they hold, and what uses them |
+| `apply PLAN [--dry-run] [--json]` | root, or you with `--dry-run` | Shows what a set of collection changes does, asks, and makes them |
+| `config` | you | Prints the config and what it comes to, as JSON |
 | `grant OWNER/REPO NAME... --for 2h` | root | Allows operations or reads in one repo until then. See [Temporary grants](#temporary-grants) |
 | `revoke OWNER/REPO [NAME...]` | root | Ends temporary grants early |
 | `policy show [OWNER/REPO]` | you | Lists the operations and protected paths, or what's in effect in one repo |
 | `profile add NAME --uid N [--signing] [--aws NAME] [--shared-uid]` | root | Gives some agents a policy and sockets of their own. See [Profiles](#profiles) |
 | `profile list` | you | Lists the profiles, their repos, and where their sockets are |
 | `profile remove NAME` | root | Removes a profile, its sockets, and its record of branches |
-| `--profile NAME COMMAND` | as COMMAND | Runs `allow`, `disallow`, `policy`, `grant`, `revoke`, or `ledger` on a profile, or `gh`, `status`, `doctor`, or `aws` through its sockets |
+| `--profile NAME COMMAND` | as COMMAND | Runs `allow`, `disallow`, `policy`, `grant`, `revoke`, `ledger`, or `collection use\|drop` on a profile, or `gh`, `status`, `doctor`, or `aws` through its sockets |
 | `log --summary` | you | Counts refusals by category since startup |
 | `log [--refused] [--repo OWNER/REPO] [--since 2h] [--summary] [--all] [--color WHEN]` | root | Prints the audit log, a line per request, oldest first. It hides routine status checks, such as the one git makes before each signature, and `--all` shows them. It prints a push as one line, with the refs GitHub rejected and GitHub's reason for each in red, and a run of identical requests from one process, such as `gh pr checks --watch` polling, as one line with a count. The broker logs each push before it sends it, so a push the broker sent and never saw answered, because it stopped first, prints as `forwarded` with the refs it sent: GitHub may have applied them. `--all` prints every line as logged. Refusals always show. Color is on when stdout is a terminal and `NO_COLOR` is unset. sudo usually drops `NO_COLOR`, so pass `--color never` to turn it off, or `--color always` to keep it through a pipe. `--since` also takes `3d` or a date. `--summary` counts refusals by repo and reason. A GraphQL request lists every repo it touches, named or reached by node ID, and `--repo` matches any of them. One that hallpass refuses before it knows a repo, such as a document it can't parse, has none |
 | `uninstall [--purge]` | root | Removes what `install` added. `--purge` also revokes the token and deletes the credentials and config |

@@ -3,6 +3,7 @@ package apipolicy
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -222,11 +223,13 @@ func (g *Grants) deniesContents(repo gitref.Repo) string {
 		return ""
 	}
 	for _, l := range g.Reads(repo) {
-		for _, p := range l.Deny {
-			if p == "contents" || strings.HasPrefix(p, "contents/") {
-				return l.From
-			}
+		if l.deniesContents() {
+			return l.From
 		}
 	}
 	return ""
+}
+
+func (l ReadLayer) deniesContents() bool {
+	return slices.ContainsFunc(l.Deny, func(p string) bool { return p == "contents" || strings.HasPrefix(p, "contents/") })
 }

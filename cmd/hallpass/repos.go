@@ -135,7 +135,7 @@ func reorder(args []string, valued ...string) []string {
 		case slices.Contains(valued, a) && i+1 < len(args):
 			flags = append(flags, a, args[i+1])
 			i++
-		case strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "-") && a != "-": // - is stdin
 			flags = append(flags, a)
 		default:
 			pos = append(pos, a)

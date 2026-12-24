@@ -66,8 +66,14 @@ func (c *Config) Validate() error {
 	if err := checkPaths("protected_paths", c.ProtectedPaths); err != nil {
 		return err
 	}
+	if err := c.validateCollections(); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, r := range c.Repos {
+		if err := c.checkCollections(r); err != nil {
+			return err
+		}
 		// Only one entry per match takes effect, so a second would hold
 		// policy and protected paths that silently don't apply.
 		key := strings.ToLower(r.Match)

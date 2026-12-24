@@ -49,7 +49,9 @@ func (g *Grants) fieldOn(key string) (on, set bool) {
 
 // readOn reports whether the config's layers decide a GET of rest in repo,
 // starting from the built-in verdict. from names the deciding layer,
-// and chosen reports whether that's a list the user wrote.
+// and chosen reports whether that's a list the user wrote and no later layer
+// denies reading some files. An allow of a route that shows files, like
+// pulls/#/files, opens them only as far as the layers after it do.
 func (g *Grants) readOn(repo gitref.Repo, rest []string, builtin bool) (on bool, from string, chosen bool) {
 	on, from = builtin, "default"
 	if g == nil || g.Reads == nil {
@@ -61,6 +63,8 @@ func (g *Grants) readOn(repo gitref.Repo, rest []string, builtin bool) (on bool,
 			on, from, chosen = false, l.From, !l.Temporary
 		case anyMatch(rest, l.Allow):
 			on, from, chosen = true, l.From, !l.Temporary
+		case l.deniesContents():
+			chosen = false
 		}
 	}
 	return on, from, chosen
