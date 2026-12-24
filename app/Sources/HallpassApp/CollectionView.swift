@@ -13,7 +13,7 @@ struct CollectionView: View {
 
     var body: some View {
         Page(title: collection.name) {
-            Image(systemName: "square.stack").font(.system(size: 25, weight: .medium))
+            Image(systemName: "square.stack").font(.system(size: 22, weight: .regular))
         } under: {
             Text(uses.isEmpty ? "A collection no repository uses yet" : "A collection on \(uses.count) allowlist \(uses.count == 1 ? "entry" : "entries")")
         } actions: {
@@ -34,13 +34,13 @@ struct CollectionView: View {
     }
 
     private var operations: some View {
-        Part("What agents may do", spacing: 22) {
+        Part("What agents may do", spacing: 32) {
             Note("Not set leaves an operation to the repository's other settings. When two collections on a repository disagree, Deny wins.")
             ForEach(Topic.allCases, id: \.self) { topic in
                 let all = config.operations.filter { Topic($0.name) == topic }
                 if !all.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(topic.rawValue).font(.ui(13, 600)).foregroundStyle(Theme.muted).padding(.bottom, 5).accessibilityAddTraits(.isHeader)
+                        Text(topic.rawValue).font(.ui(12, .medium)).foregroundStyle(Theme.muted).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
                         ForEach(all) { SettingRow(operation: $0, setting: binding($0.name)) }
                     }
                 }
@@ -53,7 +53,7 @@ struct CollectionView: View {
             Note("A route under a repository. # is a number, * is one name, and a final ** is the rest.")
             ForEach(collection.reads, id: \.self) { r in
                 HStack(spacing: 10) {
-                    Text(r.dropFirst(5)).font(.code(12.5))
+                    Text(r.dropFirst(5)).font(.code())
                     Spacer()
                     SettingMenu(label: r, setting: binding(r), offersUnset: false)
                     removeButton("Remove \(r)") { edit { $0.set(r, to: .unset) } }
@@ -71,7 +71,7 @@ struct CollectionView: View {
             Note("Files and folders agents can't change in a push.")
             ForEach(collection.protectedPaths, id: \.self) { p in
                 HStack(spacing: 10) {
-                    Text(p).font(.code(12.5))
+                    Text(p).font(.code())
                     Spacer()
                     removeButton("Remove \(p)") { edit { c in c.protectedPaths.removeAll { $0 == p } } }
                 }
@@ -87,7 +87,7 @@ struct CollectionView: View {
             Part(policy.profile.isEmpty ? "Repositories" : "Repositories in profile \(policy.profile)", spacing: 0) {
                 ForEach(keys(policy.profile), id: \.self) { key in
                     Check(isOn: Binding { uses.contains(key) } set: { store.use(collection.name, on: key, $0) }) {
-                        Text(key.match).font(.ui(13.5, uses.contains(key) ? 560 : 420))
+                        Text(key.match).font(.ui())
                         if let repo = config.repo(key) {
                             if !repo.write { Note("Read only, so allowing writes does nothing") }
                             if !repo.coveredBy.isEmpty { Note("Turning this on gives it an entry of its own, apart from \(repo.coveredBy)") }
@@ -154,16 +154,16 @@ struct SettingRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sentence(operation.does)).font(.ui(13.5, setting == .unset ? 420 : 560)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(sentence(operation.does)).font(.ui(13, setting == .unset ? .regular : .medium)).fixedSize(horizontal: false, vertical: true)
                 if setting == .allow, !operation.harm.isEmpty { Note(operation.harm) }
             }
             Spacer(minLength: 0)
-            if setting == .unset { Text(operation.default ? "On by default" : "Off by default").font(.ui(12.5)).foregroundStyle(Theme.muted).fixedSize() }
+            if setting == .unset { Text(operation.default ? "On by default" : "Off by default").font(.ui(12)).foregroundStyle(Theme.muted).fixedSize() }
             // A menu sits a point below the baseline it reports.
             SettingMenu(label: operation.does, setting: $setting).offset(y: -1)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 8)
         .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
         .help([operation.name, operation.harm].filter { !$0.isEmpty }.joined(separator: "\n"))
     }

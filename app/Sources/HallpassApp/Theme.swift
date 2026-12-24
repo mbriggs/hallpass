@@ -28,10 +28,10 @@ enum Theme {
 
 /// The measures every page shares, so what's in one lines up with the next.
 enum Measure {
-    static let edge = 32.0, sidebar = 256.0, mark = 34.0
-    static let work = 720.0, gutter = 56.0, rail = 280.0
+    static let edge = 40.0, sidebar = 248.0, mark = 30.0
+    static let work = 720.0, gutter = 72.0, rail = 260.0
     /// The narrowest page with room for a rail beside the work.
-    static let wide = 760.0
+    static let wide = 800.0
 }
 
 extension Color {
@@ -65,9 +65,11 @@ extension Color {
 }
 
 extension Font {
-    @MainActor static func ui(_ size: Double = 13.5, _ weight: Double = 420, width: Double = 100) -> Font {
-        Archivo.font(size, weight: weight, width: width)
-    }
+    /// For a page's title. Archivo is too heavy to read a page of.
+    @MainActor static func title(_ size: Double, _ weight: Double = 600) -> Font { Archivo.font(size, weight: weight, width: 100) }
+
+    /// For everything else.
+    static func ui(_ size: Double = 13, _ weight: Weight = .regular) -> Font { .system(size: size, weight: weight) }
 
     /// For names the hallpass command takes: operations, routes, and paths.
     static func code(_ size: Double = 12) -> Font { .system(size: size, design: .monospaced) }

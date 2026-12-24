@@ -13,8 +13,8 @@ struct Sidebar: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.muted).accessibilityHidden(true)
                 TextField("Find a repository", text: $store.search, prompt: Text(verbatim: ""))
-                    .textFieldStyle(.plain).font(.ui(13)).focused($isSearching)
-                    .placeholder("Find a repository", isShown: store.search.isEmpty, font: .ui(13))
+                    .textFieldStyle(.plain).font(.ui()).focused($isSearching)
+                    .placeholder("Find a repository", isShown: store.search.isEmpty, font: .ui())
                     .onSubmit { store.selectFirstFound() }
                     .onKeyPress(.escape) { store.search = ""; isSearching = false; return .handled }
             }
@@ -55,7 +55,7 @@ struct Sidebar: View {
             }
             .buttonStyle(.plain).disabled(store.config == nil).help("New collection (⌘N)").accessibilityLabel("New collection")
         }
-        if store.config != nil, store.collections.isEmpty { Text("None yet").font(.ui(13)).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.vertical, 5) }
+        if store.config != nil, store.collections.isEmpty { Text("None yet").font(.ui()).foregroundStyle(Theme.muted).padding(.horizontal, 10).padding(.vertical, 5) }
         ForEach(store.collections) { c in
             SidebarRow(page: .collection(c.name), title: c.name) {
                 Image(systemName: "square.stack").font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -73,14 +73,13 @@ struct Sidebar: View {
             heading(policy.profile.isEmpty ? owner : "\(owner), profile \(policy.profile)") {}
             ForEach(group.repos, id: \.match) { repo in
                 SidebarRow(page: .entry(EntryKey(profile: policy.profile, match: repo.match)), title: title(repo, in: group), spoken: EntryKey(profile: policy.profile, match: repo.match).words) {
-                    Glyph(repo.match, size: 14)
                 } trailing: {
                     if !repo.write { Text("Read only") }
                 }
                 .help(repo.isWildcard ? "Every \(repo.owner) repository, though one with its own entry can override it" : repo.match)
             }
         }
-        if groups.isEmpty, !store.search.isEmpty, policy.profile.isEmpty { Text("No repositories match.").font(.ui(13)).foregroundStyle(Theme.muted).padding(10) }
+        if groups.isEmpty, !store.search.isEmpty, policy.profile.isEmpty { Text("No repositories match.").font(.ui()).foregroundStyle(Theme.muted).padding(10) }
     }
 
     private func title(_ repo: Repo, in group: OwnerGroup) -> String {
@@ -89,11 +88,11 @@ struct Sidebar: View {
 
     private func heading(_ title: String, @ViewBuilder corner: () -> some View) -> some View {
         HStack(spacing: 0) {
-            Text(title).font(.ui(12, 600)).foregroundStyle(Theme.muted).accessibilityAddTraits(.isHeader)
+            Text(title).font(.ui(11, .medium)).foregroundStyle(Theme.muted).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             corner()
         }
-        .padding(.leading, 10).padding(.trailing, 4).padding(.top, 20).padding(.bottom, 4)
+        .padding(.leading, 10).padding(.trailing, 4).padding(.top, 24).padding(.bottom, 5)
     }
 }
 
@@ -111,10 +110,10 @@ private struct SidebarRow<Mark: View, Trailing: View>: View {
         let isOn = store.selection == page
         Button { store.selection = page } label: {
             HStack(spacing: 9) {
-                mark.frame(width: 16, height: 16)
-                Text(title).font(.ui(13.5, isOn ? 600 : 440)).lineLimit(1).truncationMode(.middle).accessibilityLabel(spoken ?? title)
+                if Mark.self != EmptyView.self { mark.frame(width: 16, height: 16) }
+                Text(title).font(.ui(13, isOn ? .medium : .regular)).lineLimit(1).truncationMode(.middle).accessibilityLabel(spoken ?? title)
                 Spacer(minLength: 4)
-                trailing.font(.ui(12)).foregroundStyle(Theme.muted)
+                trailing.font(.ui(11)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 10).frame(height: 28)
             .background(Theme.text.opacity(isOn ? 0.09 : pointed ? 0.04 : 0), in: .rect(cornerRadius: 6)).contentShape(.rect)

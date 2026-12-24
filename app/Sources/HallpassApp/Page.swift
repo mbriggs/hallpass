@@ -14,26 +14,26 @@ struct Page<Mark: View, Under: View, Actions: View, Lead: View, Rest: View, Rail
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 44) {
+                HStack(alignment: .top, spacing: 14) {
                     mark.frame(width: Measure.mark, height: Measure.mark, alignment: .leading).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.ui(23, 660, width: 94)).textSelection(.enabled).accessibilityAddTraits(.isHeader)
-                        under.font(.ui(13.5)).foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title).font(.title(22)).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                        under.font(.ui()).foregroundStyle(Theme.muted)
                     }
                     Spacer(minLength: 12)
                     HStack(spacing: 8) { actions }.buttonStyle(FlatButton()).fixedSize().padding(.top, 4)
                 }
                 if isWide {
                     HStack(alignment: .top, spacing: Measure.gutter) {
-                        VStack(alignment: .leading, spacing: 36) { lead; rest }.frame(maxWidth: Measure.work, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 30) { rail }.frame(width: Measure.rail, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 48) { lead; rest }.frame(maxWidth: Measure.work, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 40) { rail }.frame(width: Measure.rail, alignment: .leading)
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: 36) { lead; rail; rest }
+                    VStack(alignment: .leading, spacing: 48) { lead; rail; rest }
                 }
             }
-            .padding(.horizontal, Measure.edge).padding(.top, 30).padding(.bottom, 40)
+            .padding(.horizontal, Measure.edge).padding(.top, 36).padding(.bottom, 56)
             .frame(maxWidth: Measure.work + Measure.gutter + Measure.rail + Measure.edge * 2, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -50,14 +50,14 @@ struct Part<Content: View, Corner: View>: View {
     var content: Content
     var corner: Corner
 
-    init(_ title: String, spacing: Double = 8, @ViewBuilder content: () -> Content, @ViewBuilder corner: () -> Corner = { EmptyView() }) {
+    init(_ title: String, spacing: Double = 10, @ViewBuilder content: () -> Content, @ViewBuilder corner: () -> Corner = { EmptyView() }) {
         (self.title, self.spacing, self.content, self.corner) = (title, spacing, content(), corner())
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.ui(15, 640)).accessibilityAddTraits(.isHeader)
+                Text(title).font(.ui(14, .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 corner
             }
@@ -75,7 +75,7 @@ struct Note: View {
     init(_ text: String, ink: Color = Theme.muted) { (self.text, self.ink) = (text, ink) }
 
     var body: some View {
-        Text(text).font(.ui(12.5)).foregroundStyle(ink).lineSpacing(1.5).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.ui(12)).foregroundStyle(ink).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -89,7 +89,7 @@ struct Fact<Value: View>: View {
             Text(name).foregroundStyle(Theme.muted).frame(width: 92, alignment: .leading)
             value.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.ui(13)).accessibilityElement(children: .combine)
+        .font(.ui()).accessibilityElement(children: .combine)
     }
 }
 
@@ -101,7 +101,7 @@ struct Names: View {
         if all.isEmpty {
             Text("None").foregroundStyle(Theme.muted)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 7) {
                 ForEach(all, id: \.self) { Text($0).font(.code()).textSelection(.enabled) }
             }
         }
@@ -117,7 +117,7 @@ struct Banner: View {
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(ink).frame(width: 9, height: 9).accessibilityHidden(true)
-            Text(text).font(.ui(13, 540)).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.ui()).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let dismiss { Button("Dismiss", action: dismiss).buttonStyle(FlatButton(look: .plain)) }
         }

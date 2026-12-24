@@ -11,7 +11,7 @@ struct FlatButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let isPlain = look == .plain
         configuration.label
-            .font(.ui(13, isPlain ? 540 : 600))
+            .font(.ui(13, .medium))
             .foregroundStyle(look == .solid ? Theme.ground : ink)
             .padding(.horizontal, isPlain ? 0 : 13).frame(height: isPlain ? 20 : 30)
             .background(fill(configuration.isPressed), in: .rect(cornerRadius: 7))
@@ -45,7 +45,7 @@ struct QuietMenu<Value: Hashable>: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(name(value)).font(.ui(13, 540)).foregroundStyle(ink)
+                Text(name(value)).font(.ui()).foregroundStyle(ink)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 8).frame(height: 24)
@@ -75,10 +75,10 @@ private struct CheckStyle: ToggleStyle {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
                     .font(.system(size: 13)).foregroundStyle(configuration.isOn ? Theme.text : Theme.muted)
-                VStack(alignment: .leading, spacing: 2) { configuration.label }
+                VStack(alignment: .leading, spacing: 3) { configuration.label }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 4).contentShape(.rect)
+            .padding(.vertical, 6).contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityAddTraits(configuration.isOn ? .isSelected : [])
     }
@@ -104,8 +104,8 @@ struct Field: View {
 
     var body: some View {
         TextField(label, text: $text, prompt: Text(verbatim: ""))
-            .labelsHidden().textFieldStyle(.plain).font(isCode ? .code(12.5) : .ui(14)).focused($focused).onSubmit(submit)
-            .placeholder(prompt, isShown: text.isEmpty, font: isCode ? .code(12.5) : .ui(14))
+            .labelsHidden().textFieldStyle(.plain).font(isCode ? .code() : .ui()).focused($focused).onSubmit(submit)
+            .placeholder(prompt, isShown: text.isEmpty, font: isCode ? .code() : .ui())
             .padding(.horizontal, 10).frame(height: 30).background(Theme.field, in: .rect(cornerRadius: 6))
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? Theme.text : .clear, lineWidth: 1.4) }
     }

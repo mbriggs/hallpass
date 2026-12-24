@@ -7,7 +7,7 @@ struct OverviewView: View {
 
     var body: some View {
         Page(title: "Overview") {
-            Image(systemName: "checkmark.shield").font(.system(size: 25, weight: .medium))
+            Image(systemName: "checkmark.shield").font(.system(size: 22, weight: .regular))
         } under: {
             Text(standing)
         } actions: {
@@ -32,8 +32,6 @@ struct OverviewView: View {
         Part("Temporary grants", spacing: 0) {
             ForEach(config.grants, id: \.self) { g in
                 Row {
-                    Glyph(g.repo, size: 14)
-                } name: {
                     Text(g.repo + (g.profile.isEmpty ? "" : ", profile \(g.profile)"))
                 } detail: {
                     Text(g.allow.joined(separator: ", ")).font(.code())
@@ -49,8 +47,6 @@ struct OverviewView: View {
             ForEach(policy.owners().flatMap(\.repos), id: \.match) { repo in
                 Button { store.selection = .entry(EntryKey(profile: policy.profile, match: repo.match)) } label: {
                     Row {
-                        Glyph(repo.match, size: 14)
-                    } name: {
                         Text(repo.match)
                     } detail: {
                         beyond(repo)
@@ -68,9 +64,9 @@ struct OverviewView: View {
         if on.isEmpty, off.isEmpty, repo.readCount == 0 {
             Text("Defaults only").foregroundStyle(Theme.muted)
         } else {
-            VStack(alignment: .leading, spacing: 3) {
-                if !on.isEmpty { Text(on.joined(separator: ", ")).font(.code()) }
-                if !off.isEmpty { Text("Denies " + off.joined(separator: ", ")).font(.code()).foregroundStyle(Theme.failed) }
+            VStack(alignment: .leading, spacing: 6) {
+                if !on.isEmpty { Text(on.joined(separator: ", ")).font(.code()).lineSpacing(4) }
+                if !off.isEmpty { (Text("Denies ") + Text(off.joined(separator: ", ")).font(.code())).foregroundStyle(Theme.failed) }
                 if repo.readCount > 0 { Text(repo.readCount == 1 ? "1 API read" : "\(repo.readCount) API reads").foregroundStyle(Theme.muted) }
             }
         }
@@ -127,20 +123,18 @@ struct OverviewView: View {
 }
 
 /// A repository and what's worth knowing about it, in columns that line up.
-private struct Row<Mark: View, Name: View, Detail: View, End: View>: View {
-    @ViewBuilder var mark: Mark
+private struct Row<Name: View, Detail: View, End: View>: View {
     @ViewBuilder var name: Name
     @ViewBuilder var detail: Detail
     @ViewBuilder var end: End
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            mark.frame(width: 14).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-            name.font(.ui(13.5, 560)).lineLimit(1).truncationMode(.middle).frame(width: 190, alignment: .leading)
-            detail.font(.ui(13)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            end.font(.ui(12.5)).foregroundStyle(Theme.muted).fixedSize()
+        HStack(alignment: .firstTextBaseline, spacing: 20) {
+            name.font(.ui()).lineLimit(1).truncationMode(.middle).frame(width: 190, alignment: .leading)
+            detail.font(.ui()).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            end.font(.ui(12)).foregroundStyle(Theme.muted).fixedSize()
         }
-        .padding(.vertical, 8).contentShape(.rect)
+        .padding(.vertical, 11).contentShape(.rect)
         .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
     }
 }
