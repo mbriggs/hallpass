@@ -1,6 +1,9 @@
 package peer
 
-import "slices"
+import (
+	"net"
+	"slices"
+)
 
 // Peer is who is on the other end of a Unix socket, as the kernel reports it.
 type Peer struct {
@@ -14,4 +17,16 @@ type Peer struct {
 // Permitted reports whether the kernel identified the peer and its UID is listed.
 func (p Peer) Permitted(uids []uint32) bool {
 	return p.Known && slices.Contains(uids, p.UID)
+}
+
+// accepted is the connection the listener accepted, from under whatever wraps
+// it.
+func accepted(conn net.Conn) net.Conn {
+	for {
+		w, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return conn
+		}
+		conn = w.NetConn()
+	}
 }

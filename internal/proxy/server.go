@@ -35,6 +35,9 @@ type Options struct {
 	// BodyWait bounds how long a client may take to send a request's
 	// body, so one that never sends it can't hold a handler. Zero is 30s.
 	BodyWait time.Duration
+	// WriteWait bounds how long a client may go without taking more of an
+	// answer. Zero is 1 minute.
+	WriteWait time.Duration
 }
 
 // Server serves the gh socket.
@@ -47,10 +50,10 @@ type Server struct {
 	upstream  *http.Client
 	storage   *http.Client
 	bodyWait  time.Duration
+	writeWait time.Duration
 
-	mu            sync.Mutex
-	rateRemaining int
-	rateReset     time.Time
+	mu    sync.Mutex
+	rates map[string]rate
 }
 
 // NewServer constructs a gh proxy server from opts.
@@ -68,7 +71,11 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	upstream := opts.Upstream
 	if upstream == nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // nothing here replaces the default
+		// GitHub gives up on a request long before this.
+		tr.ResponseHeaderTimeout = 2 * time.Minute
 		upstream = &http.Client{
+			Transport:     tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
@@ -76,14 +83,24 @@ func NewServer(opts Options) (*Server, error) {
 	if bodyWait <= 0 {
 		bodyWait = 30 * time.Second
 	}
+	writeWait := opts.WriteWait
+	if writeWait <= 0 {
+		writeWait = time.Minute
+	}
+	storage := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // as above
+	storage.ResponseHeaderTimeout = 2 * time.Minute
 	return &Server{
+		rates:     map[string]rate{},
+		writeWait: writeWait,
 		cfg:       opts.Config.Snapshot(),
 		token:     slices.Clone(opts.Token),
 		log:       log,
 		permitted: permitted,
 		upstream:  upstream,
 		storage: &http.Client{
-			Timeout:       10 * time.Minute,
+			// No limit on the whole download, which can be a large artifact
+			// on a slow link. patient cuts off a client that stops taking it.
+			Transport:     storage,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		bodyWait: bodyWait,
@@ -123,8 +140,8 @@ func peerFrom(ctx context.Context) peer.Peer {
 func (s *Server) httpServer(h http.Handler) *http.Server {
 	srv := &http.Server{
 		Handler:           h,
-		ReadHeaderTimeout: 30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       30 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, ctxKey{}, peer.Of(c))
 		},

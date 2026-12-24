@@ -21,12 +21,6 @@ func newIdleConn(c net.Conn, timeout time.Duration) *idleConn {
 	return &idleConn{Conn: c, timeout: timeout}
 }
 
-func (c *idleConn) setTimeout(d time.Duration) {
-	c.mu.Lock()
-	c.timeout = d
-	c.mu.Unlock()
-}
-
 // setIdle updates the idle timeout and immediately applies (or clears when
 // d <= 0) the underlying connection deadline, serialized with Read/Write
 // deadline refreshes.

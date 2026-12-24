@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/mbriggs/hallpass/internal/admit"
 	"github.com/mbriggs/hallpass/internal/config"
 	"github.com/mbriggs/hallpass/internal/gitref"
 	"github.com/mbriggs/hallpass/internal/peer"
@@ -111,7 +112,6 @@ type Server struct {
 	gitBase     *url.URL
 
 	limits    Limits
-	slots     chan struct{}
 	checks    chan struct{}
 	anonymous chan struct{}
 
@@ -190,37 +190,18 @@ func NewServer(opts Options) (*Server, error) {
 		currentName: opts.CurrentName,
 		gitBase:     gitBase,
 		limits:      lim,
-		slots:       make(chan struct{}, lim.Conns),
 		checks:      make(chan struct{}, lim.Checks),
 		anonymous:   make(chan struct{}, lim.Anonymous),
 	}, nil
 }
 
+// Serve answers connections on ln until it closes.
 func (s *Server) Serve(ln net.Listener) error {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
-		}
-		select {
-		case s.slots <- struct{}{}:
-			go func() {
-				defer func() { <-s.slots }()
-				s.handle(c)
-			}()
-		default:
-			go func() {
-				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-				s.log.Warn("refused", "via", "ssh", "reason", "too many git connections")
-				_ = wire.WriteFrame(c, wire.FrameStderr, []byte("hallpass: the broker is handling too many git connections; try again\n"))
-				_ = wire.WriteFrame(c, wire.FrameExit, []byte{1})
-			}()
-		}
-	}
+	ln = admit.Limit(ln, "ssh", s.limits.Conns, s.log, func(c net.Conn) {
+		_ = wire.WriteFrame(c, wire.FrameStderr, []byte("hallpass: the broker is handling too many git connections; try again\n"))
+		_ = wire.WriteFrame(c, wire.FrameExit, []byte{1})
+	})
+	return admit.Serve(ln, s.handle)
 }
 
 func (s *Server) handle(conn net.Conn) {
@@ -228,9 +209,10 @@ func (s *Server) handle(conn net.Conn) {
 	lim := s.limits
 	// peer.Of needs the Unix socket itself, so wrap only after it.
 	p := peer.Of(conn)
-	// The header comes first and is small, so it gets HeaderWait; the
-	// transfer after it gets Idle.
-	ic := newIdleConn(conn, lim.HeaderWait)
+	// The header comes first and is small, so all of it gets HeaderWait,
+	// however slowly it trickles in; the transfer after it gets Idle.
+	ic := newIdleConn(conn, 0)
+	_ = conn.SetDeadline(time.Now().Add(lim.HeaderWait))
 	conn = ic
 	log := s.log.With("via", "ssh", "uid", p.UID, "pid", p.PID, "procs", p.Procs)
 	o := &out{w: conn}
@@ -245,11 +227,13 @@ func (s *Server) handle(conn net.Conn) {
 	}
 	in := bufio.NewReader(conn)
 	line, err := in.ReadSlice('\n')
-	ic.setTimeout(lim.Idle)
 	if err != nil {
+		// The deadline may have passed, and the answer needs a little more.
+		_ = ic.SetDeadline(time.Now().Add(time.Second))
 		fail("malformed request")
 		return
 	}
+	ic.setIdle(lim.Idle)
 	var h wire.SSHHeader
 	if err := json.Unmarshal(line, &h); err != nil {
 		fail("malformed request")
