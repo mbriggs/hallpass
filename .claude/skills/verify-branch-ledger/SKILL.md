@@ -36,7 +36,7 @@ Check the model when a diff changes any of these:
 | `relayPush` in `internal/sshgate/push.go`: the `CheckPush` call, the forward to GitHub, the `Ledger.Record` loop | `BrokerChecksPush`, `GitHubAnswers`, `BrokerRecords` |
 | `stale` in `internal/sshgate/refs.go`, and the ref list `relayPush` reads for it | `AgentSendsPush` (`fresh`), `BrokerChecksPush` |
 | `Ledger.Tip`, `Ledger.Record`, `OpenLedger` in `internal/sshgate/ledger.go` | `Allowed`, `BrokerRecords`, `BrokerRestarts` |
-| the `OpenLedger` call in `serve`, `cmd/hallpass/main.go` | `BrokerRestarts` |
+| the `OpenLedger` call in `serve`, `cmd/hallpass/serve.go` | `BrokerRestarts` |
 | `ledger add` in `cmd/hallpass/ledger.go`, and the `system.Restart` it calls in `internal/system/system_linux.go` and `system_darwin.go` | `UserAddsLedgerEntry`, then `BrokerRestarts` |
 
 A change elsewhere in those files, such as path parsing, the default-branch rule, the workflow check, or most of `serve` and the install code, doesn't touch the model. `check.sh` flags any edit to the hashed files anyway. Read the diff and decide.
@@ -114,7 +114,8 @@ If a property no longer says what hallpass promises, take that to the user. Don'
 ## Coverage and sync
 
 - Covered files and their hashes: `verify/branch-ledger/covered.sha256`, written by `check.sh --resync`.
-- Last confirmed: 2026-12-24 on the split of `gate.go` plus connection limits. In `gate.go`, `Serve` accepts through `internal/admit`, and the header has one deadline. Both come before `relayPush`, which is unchanged, so no action changes.
+- Last confirmed: 2026-12-24 on the move of `serve` to `cmd/hallpass/serve.go`, now covered, and of `authored` to `ownership.go`. Every line moved unchanged, so no action changes.
+- Previously confirmed: 2026-12-24 on the split of `gate.go` plus connection limits. In `gate.go`, `Serve` accepts through `internal/admit`, and the header has one deadline. Both come before `relayPush`, which is unchanged, so no action changes.
 - Previously confirmed: 2026-12-24 on `63622f2` plus the split of `gate.go`. `relayPush` and `checkAndConfirmPack` moved to `push.go`, and `stale`, `headBranch` and the ref list parsing to `refs.go`, both now covered. Every line moved unchanged, so no action changes.
 - Previously confirmed: 2026-12-24 on `c72ed3f`, which added AWS profiles. In `main.go` it adds the `aws` command, its usage and status text, and an `aws` count in `serve`'s startup log line. The `OpenLedger` call and everything `serve` passes the gate are unchanged, so no action changes.
 - Previously confirmed: 2026-12-12 on `v2-hardening` (following `a6eb25c`). `Ledger.Record` holds an exclusive `flock` across tail check, append, and sync so broker and `ledger add` writes serialize across processes; `checkAndConfirmPack` reconfirms the default branch in a bounded loop after any workflow recheck fetch and takes `allowNewShares bool` directly; `defaultBranch` streams upload-pack advertisements via `readDefaultRef` in O(1) memory; stalled pack uploads fail directly without re-draining `in`. Every modeled action and step ordering is unchanged, and the additional default-branch recheck only refuses more.

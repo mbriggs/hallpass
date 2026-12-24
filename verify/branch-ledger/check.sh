@@ -32,6 +32,7 @@ covered=(
   internal/proxy/ownership.go
   cmd/hallpass/ledger.go
   cmd/hallpass/main.go
+  cmd/hallpass/serve.go
   internal/system/system_linux.go
   internal/system/system_darwin.go
 )

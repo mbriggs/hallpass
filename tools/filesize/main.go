@@ -29,8 +29,6 @@ const (
 var ceilings = map[string]int{
 	"internal/apipolicy/rest.go": 543,
 	"internal/audit/show.go":     582,
-	"internal/config/config.go":  579,
-	"internal/proxy/gh.go":       561,
 }
 
 func main() {
