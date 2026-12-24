@@ -36,6 +36,7 @@ drift:
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT := bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
 lint: $(GOLANGCI_LINT)
+	go run ./tools/filesize
 	$(GOLANGCI_LINT) run ./... ./.claude/skills/verify-hallpass/scripts/...
 	GOOS=darwin $(GOLANGCI_LINT) run ./...
 

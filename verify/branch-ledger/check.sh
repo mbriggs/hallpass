@@ -26,6 +26,8 @@ covered=(
   internal/gitpolicy/git.go
   internal/sshgate/ledger.go
   internal/sshgate/gate.go
+  internal/sshgate/push.go
+  internal/sshgate/refs.go
   internal/gitpolicy/ancestry.go
   internal/proxy/ownership.go
   cmd/hallpass/ledger.go
