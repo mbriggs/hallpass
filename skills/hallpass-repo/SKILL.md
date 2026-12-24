@@ -48,7 +48,7 @@ sudo /opt/hallpass/bin/hallpass allow OWNER/REPO [--read]
 
 `allow` changes nothing on GitHub. By default the broker refuses merges and
 auto-merge (`pr.merge`), approvals and change requests (`review.verdict`),
-labels, workflow reruns and dispatches, and pushes to the default branch
+resolving review threads (`review.resolve`), labels, workflow reruns and dispatches, and pushes to the default branch
 (`push.default`).
 `/opt/hallpass/bin/hallpass policy show OWNER/REPO` lists each operation's
 name and what's in effect, and the user can allow any of them for this repo:
@@ -58,8 +58,9 @@ sudo /opt/hallpass/bin/hallpass policy allow OP... --repo OWNER/REPO
 ```
 
 Tag pushes, the branches `protected_branches` names in
-`/etc/hallpass/hallpass.toml`, and updates to branches agents didn't create
-stay refused whatever the policy says. Suggest `push.default`, `pr.merge`,
+`/etc/hallpass/hallpass.toml`, and workflow edits stay refused whatever the
+policy says. Agents update only branches they created, unless `push.mine` or
+`push.any` shares others. Suggest `push.default`, `pr.merge`,
 or `workflow.dispatch` only in light of the branch protection and
 dispatchable workflows you found. GitHub's branch protection and rulesets
 still apply on top, unless the user is an admin who bypasses them.

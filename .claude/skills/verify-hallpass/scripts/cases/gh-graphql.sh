@@ -43,6 +43,10 @@ feature_graphql() {
   fake_lacks '( is:merged'
   fake_lacks 'ISSUE_ADVANCED'
 
+  case_ gql-pr-search-other-repo-answer
+  check fail 'with a result from another repo, so hallpass refused the whole answer' 'gh pr list -R acme/widgets --state all --search leak'
+  fake_has PullRequestSearch
+
   case_ gql-pr-search-allowlist
   check fail "acme/secret isn't in hallpass's allowlist" 'gh pr list -R acme/secret --state all --search is:merged'
   fake_lacks PullRequestSearch

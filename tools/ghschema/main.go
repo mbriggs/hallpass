@@ -5,10 +5,10 @@
 //	go run ./tools/ghschema         # fetch, write, report
 //	go run ./tools/ghschema -check  # report only
 //
-// The report's first two sections need review before the new schema ships,
-// because they're fields hallpass may now let agents read in an allowed
-// repo. New roots and mutations are refused until a policy table names
-// them.
+// The report's first section needs review before the new schema ships,
+// because agents may now read those fields in an allowed repo. New object
+// fields, roots and mutations are refused until a policy table names them,
+// except an object field that a *.field entry in linked already covers.
 package main
 
 import (
@@ -125,8 +125,8 @@ func report(oldS, newS *ast.Schema) {
 			}
 		}
 	}
-	section("New scalar fields. Agents can read these in an allowed repo, so check none is a secret (add it to deniedFields in internal/apipolicy/graphql.go if it is)", readable)
-	section("New object fields. Check where each leads: agents read it in full unless it reaches a repo, an account, a project, or a type with a repository field, which get identity fields unless sameRepo lists the edge", edges)
+	section("New scalar fields. Agents can read these in an allowed repo, so check none is a secret (add it to deniedFields in internal/apipolicy/edges.go if it is)", readable)
+	section("New object fields. Refused unless sameRepo or linked in internal/apipolicy/edges.go lists them, or linked covers the field's name on every type", edges)
 	section("New query roots. Refused unless ClassifyGraphQL allows them", roots)
 	section("New mutations. Refused unless the mutations table lists them", mutations)
 	section("Removed types and fields. TestTablesMatchSchema fails if a policy table names one", removed)

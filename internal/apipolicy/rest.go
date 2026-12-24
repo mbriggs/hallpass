@@ -32,6 +32,8 @@ type Upstream struct {
 	// Follow means the broker follows GitHub's redirect itself, to signed
 	// storage URLs for logs and artifacts, without the token.
 	Follow bool
+	// JSON means the broker asks for JSON whatever the client asked for.
+	JSON bool
 	// Strip names response fields the broker removes at any depth of a
 	// JSON answer.
 	Strip []string
@@ -361,6 +363,11 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 				up.Strip = append(up.Strip, "bypass_pull_request_allowances", "dismissal_restrictions")
 			}
 		}
+		if from == "default" {
+			if err := g.denyFiles(repo, rest, &up); err != nil {
+				return nil, err
+			}
+		}
 		route := "GET " + pattern(rest)
 		if from != "default" {
 			route += " (allowed by " + from + ")"
@@ -385,6 +392,11 @@ func ClassifyREST(method, target string, body []byte, g *Grants) (RESTDecision, 
 			// A PR a write returns carries base.repo and head.repo, which hold
 			// the same clone credential as a read.
 			Upstream: Upstream{Path: upPath, Strip: []string{"temp_clone_token"}},
+		}
+		// GitHub answers a new review comment with the lines it's on, and the
+		// agent picks the file.
+		if g.deniesContents(repo) != "" {
+			hideDiffs(rest, &w.Upstream)
 		}
 		if wr.authored != "" {
 			w.Authored = base + wr.authored

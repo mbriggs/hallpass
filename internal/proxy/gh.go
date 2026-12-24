@@ -96,7 +96,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 	var path string
 	var repo *gitref.Repo
 	var upBody []byte
-	var follow bool
+	var follow, asJSON bool
 	var strip []string
 	var answer func(any) error
 	if graphql {
@@ -117,7 +117,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusForbidden, msg)
 			return
 		}
-		path, upBody = "/graphql", g.Body
+		path, upBody, strip, answer = "/graphql", g.Body, g.Strip, g.Answer
 	} else {
 		dec, err := apipolicy.ClassifyREST(r.Method, r.RequestURI, body, s.cfg.Grants())
 		if err != nil {
@@ -221,7 +221,7 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusInternalServerError, "unexpected classifier decision")
 			return
 		}
-		path, upBody, follow, strip, answer = up.Path, up.Body, up.Follow, up.Strip, up.Answer
+		path, upBody, follow, asJSON, strip, answer = up.Path, up.Body, up.Follow, up.JSON, up.Strip, up.Answer
 	}
 
 	var rd io.Reader = http.NoBody
@@ -234,6 +234,9 @@ func (s *Server) serveGH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	copyHeaders(up.Header, r.Header, "Accept", "User-Agent", "X-GitHub-Api-Version", "If-None-Match", "GraphQL-Features", "Time-Zone")
+	if asJSON {
+		up.Header.Set("Accept", "application/vnd.github+json")
+	}
 	if answer != nil {
 		// A 304 skips the answer check, and would confirm a guess at an
 		// answer the broker refused.
@@ -425,6 +428,9 @@ func (s *Server) checkGraphQL(ctx context.Context, g *apipolicy.GraphQL) ([]gitr
 		if _, _, ok := allowed(r); !ok {
 			return repos, r.String() + " isn't in hallpass's allowlist. To allow it: sudo /opt/hallpass/bin/hallpass allow " + r.String()
 		}
+		if err := g.CheckFiles(s.cfg.Grants(), r); err != nil {
+			return repos, err.Error()
+		}
 	}
 	if len(g.Nodes) == 0 {
 		if g.Mutation {
@@ -451,6 +457,9 @@ func (s *Server) checkGraphQL(ctx context.Context, g *apipolicy.GraphQL) ([]gitr
 			return repos, "couldn't find " + use.Where + " on GitHub"
 		}
 		if err := apipolicy.CheckNode(use, n, allowed); err != nil {
+			return repos, err.Error()
+		}
+		if err := g.CheckFiles(s.cfg.Grants(), n.Repo); err != nil {
 			return repos, err.Error()
 		}
 	}

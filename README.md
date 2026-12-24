@@ -63,7 +63,10 @@ It prevents these:
   what anyone could. GraphQL
   reads that walk from an allowed repo into another one, through an owner,
   an author, a fork, or a cross-reference, see only names, IDs, numbers,
-  titles, and states, never bodies, code, or comments. Of a repo reached
+  titles, and states, never bodies, code, or comments. A commit reached
+  that way shows nothing, since its SHA could open a private fork. The
+  broker refuses a field that leads to another object unless a table in
+  `internal/apipolicy/edges.go` says where it leads. Of a repo reached
   that way, like a fork's parent, they also see its description, its
   default branch's name, your permission there, and whether it has issues
   and a wiki, which `gh pr create` reads. GitHub keeps a repo's old name
@@ -266,7 +269,7 @@ the git push. Denying `pr.merge` refuses `gh pr merge` and
 
 | On by default | Off by default |
 | --- | --- |
-| `pr.create`, `pr.edit`, `pr.request-review`, `issue.edit`, `comment`, `review.comment`, `anonymous` | `issue.create`, `issue.edit-others`, `label.create`, `milestones`, `push.mine`, `push.any`, `push.rewrite`, `push.delete`, `assign`, `push.default`, `review.verdict`, `pr.merge`, `labels`, `workflow.rerun`, `workflow.dispatch`, `status.write` |
+| `pr.create`, `pr.edit`, `pr.request-review`, `issue.edit`, `comment`, `review.comment`, `anonymous` | `issue.create`, `issue.edit-others`, `label.create`, `milestones`, `push.mine`, `push.any`, `push.rewrite`, `push.delete`, `assign`, `push.default`, `review.verdict`, `review.resolve`, `pr.merge`, `labels`, `workflow.rerun`, `workflow.dispatch`, `status.write` |
 
 `review.verdict` covers approving and requesting changes. `pr.merge` covers
 merging, the merge queue, and auto-merge. `status.write` covers commit
@@ -296,6 +299,9 @@ remove it.
 
 - `review.verdict`: an approval or change request through hallpass counts
   as yours.
+- `review.resolve` lets agents resolve and reopen review threads, including
+  ones a reviewer opened. Some repos require every thread to be resolved
+  before a merge.
 - `pr.merge` lets agents merge, or turn on auto-merge, with nobody
   reviewing.
 - `workflow.dispatch` lets agents pick the ref and inputs of a workflow
@@ -434,9 +440,14 @@ so the repository scope covers every alternative.
 ```
 
 Authenticated searches require explicit repository scopes. The broker
-checks each repository and every REST result. An unlisted result stops
-the entire answer. Denying reads of any contents path disables code
-search for that repository.
+checks each repository and every result. An unlisted result stops the
+entire answer.
+
+Denying reads of any contents path, like `read:contents/secrets/**`, also
+closes the other API routes to that repository's files, since the broker
+can't tell which file they'd show: code search, files over GraphQL, blobs,
+READMEs, comparisons, and the patches in a commit or a PR. It doesn't change
+what git can fetch.
 
 No name adds a write, and none opens secrets and their names, Actions
 permissions and runners, environment secrets and variables, branch

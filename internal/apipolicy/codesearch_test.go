@@ -180,3 +180,26 @@ func FuzzCodeSearchRepo(f *testing.F) {
 		}
 	})
 }
+
+// A regex must not hide a top-level OR, or the search covers every repo.
+func TestRegexHidesNothing(t *testing.T) {
+	t.Parallel()
+	for q, ok := range map[string]bool{
+		`repo:acme/widgets /a(b/ OR secret /)/`:       false,
+		`repo:acme/widgets /a"/ OR secret /"b/`:       false,
+		`repo:acme/widgets /a b(c/ OR secret /)/`:     false,
+		`repo:acme/widgets /[/](/ OR secret /)/`:      false,
+		`repo:acme/widgets path:/a(b/ OR secret /)/`:  false,
+		`repo:acme/widgets -/a(b/ OR secret /)/`:      false,
+		`repo:acme/widgets "x"/a(b/ OR secret /)/`:    false,
+		`repo:acme/widgets /ab/ OR secret`:            false,
+		`repo:acme/widgets /ab+c/`:                    true,
+		`repo:acme/widgets "a phrase" /ab+c/`:         true,
+		`repo:acme/widgets path:cmd/main.go (a OR b)`: true,
+		`repo:acme/widgets path:**/x.go (a OR b)`:     true,
+	} {
+		if _, err := searchRepos(q, true); (err == nil) != ok {
+			t.Errorf("%s: %v, want allowed %v", q, err, ok)
+		}
+	}
+}

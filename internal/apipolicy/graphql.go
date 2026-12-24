@@ -88,6 +88,25 @@ type GraphQL struct {
 	// Body is the request to send GitHub: the checked document printed from
 	// the broker's own parse, and the coerced variables.
 	Body []byte
+	// Answer, when set, checks GitHub's answer before the broker passes it
+	// on, and Strip lists the keys to remove from it.
+	Answer func(any) error
+	Strip  []string
+	// files is set when the request may read a repo's files.
+	files bool
+}
+
+// CheckFiles refuses a request that may read repo's files when the config
+// denies reading some of them. The REST deny names paths, and a GraphQL
+// request can reach a file by its object ID, so any deny covers them all.
+func (g *GraphQL) CheckFiles(grants *Grants, repo gitref.Repo) error {
+	if !g.files {
+		return nil
+	}
+	if from := grants.deniesContents(repo); from != "" {
+		return errorf("hallpass doesn't read files in %s over GraphQL: the policy for %s denies reading some of them", repo, from)
+	}
+	return nil
 }
 
 // ClassifyGraphQL parses, validates, and walks a GraphQL request. It refuses
@@ -249,207 +268,12 @@ func (w *walker) queryRoot(set ast.SelectionSet) error {
 				return err
 			}
 			w.g.Repos = append(w.g.Repos, repos...)
-			return w.selections(f, full, 1)
-		}
-		return errorf("hallpass doesn't allow the GraphQL query field %s", f.Name)
-	})
-}
-
-// asIssueSearch rewrites an ISSUE_ADVANCED search, which gh sends for
-// pr list --search and issue list --label/--search, into the ISSUE search
-// for simple queries. Grouped expressions retain their original grammar. Rewriting a variable changes it for every
-// place the query reads it, so a variable rewritten here must appear nowhere
-// else in the operation.
-func (w *walker) asIssueSearch(f *ast.Field, q string) (string, error) {
-	// Keep grouping and quoted expressions in the advanced grammar.
-	if strings.Contains(q, `"`) || boolean.MatchString(q) || strings.Count(q, "(") > 1 || (strings.Contains(q, "(") && !strings.HasPrefix(q, "( ")) {
-		return q, nil
-	}
-	q, err := plainIssueQuery(q)
-	if err != nil {
-		return "", err
-	}
-	if err := w.setArg(f, "query", q); err != nil {
-		return "", err
-	}
-	if err := w.setArg(f, "type", "ISSUE"); err != nil {
-		return "", err
-	}
-	return q, nil
-}
-
-// setArg replaces a string or enum argument's value, in the variable when
-// the argument is one.
-func (w *walker) setArg(f *ast.Field, name, value string) error {
-	a := f.Arguments.ForName(name)
-	if a.Value.Kind == ast.Variable {
-		uses, err := w.countVarUses()
-		if err != nil {
-			return err
-		}
-		if uses[a.Value.Raw] != 1 {
-			return errorf("hallpass can't rewrite $%s for an ISSUE_ADVANCED search because it is used more than once", a.Value.Raw)
-		}
-		w.vars[a.Value.Raw] = value
-		return nil
-	}
-	a.Value.Raw = value
-	return nil
-}
-
-// countVarUses counts how many times each variable is referenced in w.op,
-// following fragment spreads, arguments, directives, lists, and input objects.
-func (w *walker) countVarUses() (map[string]int, error) {
-	if w.varUses != nil {
-		return w.varUses, nil
-	}
-	uses := map[string]int{}
-	fields := 0
-	var countVal func(*ast.Value)
-	countVal = func(v *ast.Value) {
-		if v == nil {
-			return
-		}
-		if v.Kind == ast.Variable {
-			uses[v.Raw]++
-			return
-		}
-		for _, c := range v.Children {
-			countVal(c.Value)
-		}
-	}
-	countArgs := func(args ast.ArgumentList) {
-		for _, a := range args {
-			countVal(a.Value)
-		}
-	}
-	countDirs := func(dirs ast.DirectiveList) {
-		for _, d := range dirs {
-			countArgs(d.Arguments)
-		}
-	}
-	var walk func(ast.SelectionSet, int) error
-	walk = func(set ast.SelectionSet, depth int) error {
-		if depth > maxDepth {
-			return errorf("GraphQL request is nested too deeply")
-		}
-		for _, sel := range set {
-			switch s := sel.(type) {
-			case *ast.Field:
-				fields++
-				if fields > maxFields {
-					return errorf("GraphQL request selects too many fields")
-				}
-				countDirs(s.Directives)
-				countArgs(s.Arguments)
-				if len(s.SelectionSet) > 0 {
-					if err := walk(s.SelectionSet, depth+1); err != nil {
-						return err
-					}
-				}
-			case *ast.InlineFragment:
-				countDirs(s.Directives)
-				if err := walk(s.SelectionSet, depth+1); err != nil {
-					return err
-				}
-			case *ast.FragmentSpread:
-				countDirs(s.Directives)
-				if s.Definition == nil {
-					return errorf("unknown fragment %s", s.Name)
-				}
-				countDirs(s.Definition.Directives)
-				if err := walk(s.Definition.SelectionSet, depth+1); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	countDirs(w.op.Directives)
-	if err := walk(w.op.SelectionSet, 0); err != nil {
-		return nil, err
-	}
-	w.varUses = uses
-	return uses, nil
-}
-
-// plainIssueQuery removes the "( terms ) " wrapper gh puts around a search.
-// An ISSUE search reads a qualifier right after the parenthesis as text, so
-// ( is:merged ) would find nothing. Any other parenthesis is refused, and so
-// is a term ending in a colon, which could take the repo: after it as its
-// value once the wrapper is gone.
-func plainIssueQuery(q string) (string, error) {
-	if s, ok := strings.CutPrefix(q, "( "); ok {
-		if inner, after, ok := strings.Cut(s, " ) "); ok {
-			q = inner + " " + after
-		}
-	}
-	if strings.ContainsAny(q, "()") {
-		return "", errorf("hallpass doesn't allow parentheses in an advanced search")
-	}
-	for tok := range strings.FieldsSeq(q) {
-		if strings.HasSuffix(tok, ":") {
-			return "", errorf("hallpass doesn't allow a search term ending in a colon (%s)", tok)
-		}
-	}
-	return q, nil
-}
-
-func (w *walker) mutationRoot(set ast.SelectionSet) error {
-	return w.eachField(set, 0, func(f *ast.Field) error {
-		w.g.Fields = append(w.g.Fields, f.Name)
-		m, ok := mutations[f.Name]
-		if !ok {
-			return errorf("hallpass doesn't allow the GraphQL mutation %s", f.Name)
-		}
-		input, _ := f.ArgumentMap(w.vars)["input"].(map[string]any)
-		if input == nil {
-			return errorf("%s needs an input", f.Name)
-		}
-		var ops []op.Op
-		if m.op != "" {
-			ops = append(ops, m.op)
-		}
-		for k, v := range input {
-			if slices.Contains(m.emptyFields, k) && isEmptyList(v) {
-				continue
-			}
-			if o, ok := m.opFields[k]; ok {
-				ops = append(ops, o)
-				continue
-			}
-			if !slices.Contains(m.fields, k) && k != "clientMutationId" {
-				return errorf("hallpass doesn't allow %s with %s", f.Name, k)
-			}
-		}
-		if m.check != nil {
-			o, err := m.check(input)
-			if err != nil {
+			if err := w.selections(f, full, 1); err != nil {
 				return err
 			}
-			if o != "" {
-				ops = append(ops, o)
-			}
+			return w.checkResults(f, repos)
 		}
-		bound := false
-		for _, b := range m.binds {
-			id, ok := input[b.field].(string)
-			if !ok {
-				continue
-			}
-			bound = true
-			w.g.Nodes = append(w.g.Nodes, NodeUse{ID: id, Types: b.types, Write: true, Ops: ops, Authored: b.authored, Where: f.Name + "." + b.field})
-		}
-		if !bound {
-			return errorf("%s doesn't name what it changes", f.Name)
-		}
-		// Every string, including review threads' bodies, since bots act on
-		// review comments too.
-		if err := checkStrings(input); err != nil {
-			return err
-		}
-		// The payload is a read of what the mutation changed.
-		return w.selections(f, full, 1)
+		return errorf("hallpass doesn't allow the GraphQL query field %s", f.Name)
 	})
 }
 
@@ -467,6 +291,9 @@ func (w *walker) eachField(set ast.SelectionSet, depth int, fn func(*ast.Field) 
 			w.fields++
 			if w.fields > maxFields {
 				return errorf("GraphQL request selects too many fields")
+			}
+			if err := checkAlias(s); err != nil {
+				return err
 			}
 			if err := fn(s); err != nil {
 				return err
@@ -529,7 +356,18 @@ func (w *walker) selections(f *ast.Field, v view, depth int) error {
 		if t := unwrap(w.schema, child).Name; settingsTypes[owner] || settingsTypes[t] {
 			return errorf("hallpass doesn't let agents read %s.%s: it shows the repo's settings or security findings", owner, c.Name)
 		}
+		if c.Name == "diffHunk" || filesTypes[owner] || filesTypes[unwrap(w.schema, child).Name] {
+			w.g.files = true
+		}
+		if owner == "Ref" && c.Name == "compare" {
+			// GitHub also takes owner:branch here, for a branch in any fork.
+			rev, _ := c.ArgumentMap(w.vars)["headRef"].(string)
+			if err := checkRev(rev); err != nil {
+				return err
+			}
+		}
 		if owner == "Repository" && c.Name == "object" {
+			w.g.files = true
 			args := c.ArgumentMap(w.vars)
 			if expr, ok := args["expression"].(string); ok {
 				// git reads ":/text" and ":0:path" with nothing before the
@@ -558,369 +396,12 @@ func (w *walker) selections(f *ast.Field, v view, depth int) error {
 			}
 			return nil
 		}
-		next, err := w.edgeView(v, owner, c.Name, child, len(c.Definition.Arguments) > 0)
+		next, err := w.edgeView(v, c.ObjectDefinition, c.Definition, child)
 		if err != nil {
 			return err
 		}
 		return w.selections(c, next, depth+1)
 	})
-}
-
-// edgeView decides the view below an object-typed field. lookup is set when
-// the field takes arguments, like User.repository(name:), which finds an
-// object rather than following one.
-func (w *walker) edgeView(v view, owner, field string, child *ast.Definition, lookup bool) (view, error) {
-	if v == identity {
-		// Identity reads may only hop to an owner's or repo's name, or list the
-		// members of a connection they were already given, like a PR's
-		// assignees. They can't enter a new connection. The repo an object
-		// belongs to, like a sub-issue's parent's, is an identity read too,
-		// but not a repo looked up by name.
-		if (field == "owner" || field == "organization" || field == "repository") && !isConnection(child) && !lookup {
-			return identity, nil
-		}
-		// The default branch's name, for gh pr create on a fork. Its
-		// target and history are a further hop, which this refuses.
-		if owner == "Repository" && field == "defaultBranchRef" {
-			return identity, nil
-		}
-		if isWrapper(owner) && (field == "nodes" || field == "edges" || field == "node" || field == "pageInfo") {
-			return identity, nil
-		}
-		return identity, errorf("hallpass doesn't allow reading %s.%s here, because it may be outside the repo you named", owner, field)
-	}
-	// Connections and edges carry the view of the field that led to them.
-	if isWrapper(owner) && (field == "nodes" || field == "edges" || field == "node" || field == "pageInfo") {
-		return v, nil
-	}
-	target := unwrap(w.schema, child)
-	switch {
-	case w.isPivot(target):
-		return identity, nil
-	case w.isRepoContent(target):
-		// A mutation's payload is what it changed, in the repo it was bound
-		// to.
-		if sameRepo[owner+"."+field] || strings.HasSuffix(owner, "Payload") {
-			return full, nil
-		}
-		return identity, nil
-	}
-	return full, nil
-}
-
-func isWrapper(name string) bool {
-	return strings.HasSuffix(name, "Connection") || strings.HasSuffix(name, "Edge")
-}
-
-func isConnection(d *ast.Definition) bool { return isWrapper(d.Name) }
-
-// unwrap finds the node type behind a connection or edge type.
-func unwrap(s *ast.Schema, d *ast.Definition) *ast.Definition {
-	for range 3 {
-		if !isWrapper(d.Name) {
-			return d
-		}
-		f := d.Fields.ForName("nodes")
-		if f == nil {
-			f = d.Fields.ForName("node")
-		}
-		if f == nil {
-			return d
-		}
-		d = s.Types[f.Type.Name()]
-	}
-	return d
-}
-
-// pivotTypes are objects that live outside any one repo: accounts, repos
-// themselves, and projects. Reads reaching them get names and IDs only.
-var pivotTypes = map[string]bool{
-	"Repository": true, "User": true, "Organization": true, "Bot": true, "Mannequin": true,
-	"Team": true, "Enterprise": true, "EnterpriseUserAccount": true, "App": true,
-	"ProjectV2": true, "Project": true,
-}
-
-func (w *walker) isPivot(d *ast.Definition) bool {
-	for _, p := range w.possible(d) {
-		if pivotTypes[p] {
-			return true
-		}
-	}
-	return false
-}
-
-// isRepoContent reports whether d, or a type it may be, belongs to a repo.
-func (w *walker) isRepoContent(d *ast.Definition) bool {
-	for _, p := range w.possible(d) {
-		if t := w.schema.Types[p]; t != nil && t.Fields.ForName("repository") != nil {
-			return true
-		}
-	}
-	return false
-}
-
-func (w *walker) possible(d *ast.Definition) []string {
-	if d.Kind == ast.Object {
-		return []string{d.Name}
-	}
-	var out []string
-	for _, p := range w.schema.GetPossibleTypes(d) {
-		out = append(out, p.Name)
-	}
-	return out
-}
-
-var contentOnce sync.Once
-var contentTypes []string
-
-// repoContentTypes lists every object type that's in a repo: what a node
-// ID in a read may resolve to. A repository field that takes arguments,
-// like User.repository(name:), looks up any repo, so it doesn't count.
-func repoContentTypes(s *ast.Schema) []string {
-	contentOnce.Do(func() {
-		for name, t := range s.Types {
-			f := t.Fields.ForName("repository")
-			if t.Kind == ast.Object && (name == "Repository" || f != nil && len(f.Arguments) == 0) {
-				contentTypes = append(contentTypes, name)
-			}
-		}
-		slices.Sort(contentTypes)
-	})
-	return contentTypes
-}
-
-// identityScalars are what a read may see of an object that may be outside
-// the named repo.
-var identityScalars = map[string]bool{
-	"id": true, "databaseId": true, "login": true, "name": true, "nameWithOwner": true,
-	"url": true, "resourcePath": true, "avatarUrl": true, "slug": true, "isPrivate": true,
-	"isFork": true, "isArchived": true, "number": true, "state": true, "title": true,
-	"totalCount": true, "hasNextPage": true, "hasPreviousPage": true, "endCursor": true, "startCursor": true,
-}
-
-// identityField reports whether an identity read may see owner.name: the
-// config's setting if it has one, else the built-in tables.
-func (w *walker) identityField(owner, name string) bool {
-	if on, set := w.grants.fieldOn(owner + "." + name); set {
-		return on
-	}
-	return identityScalars[name] || identityFields[owner+"."+name]
-}
-
-// identityFields are further fields of one type that a read may see of an
-// object that may be outside the named repo, each because gh needs it and
-// it says nothing about a repo's code, issues, or PRs. Keep this to what gh
-// asks for.
-var identityFields = map[string]bool{
-	// gh pr create reads these of the repo's parent, which for a fork can
-	// be a repo the allowlist doesn't cover. They're settings and a
-	// one-line description.
-	"Repository.hasIssuesEnabled": true,
-	"Repository.hasWikiEnabled":   true,
-	"Repository.viewerPermission": true,
-	"Repository.description":      true,
-	// gh pr status reads it through PullRequest.baseRef.
-	"BranchProtectionRule.requiresStrictStatusChecks":   true,
-	"BranchProtectionRule.requiresStatusChecks":         true,
-	"BranchProtectionRule.requiredStatusCheckContexts":  true,
-	"BranchProtectionRule.requiresApprovingReviews":     true,
-	"BranchProtectionRule.requiredApprovingReviewCount": true,
-}
-
-// settingsTypes are objects that hold a repo's settings or its security
-// findings: rulesets and the rules they apply to a ref, branch protection's
-// allowances, deploy keys, and Dependabot alerts. No read may reach one,
-// by any field that leads to it or by a fragment that names it, and no
-// field: grant opens one. deniedFields closes the fields of Repository
-// that lead here, but other objects do too, like Ref.rules and
-// Ref.refUpdateRule, and a type with no repository field would otherwise
-// get the full view.
-//
-// BranchProtectionRule exposes only the check and review requirements
-// in identityFields. CheckField keeps grants from opening the rest.
-var settingsTypes = map[string]bool{
-	"RepositoryRule": true, "RepositoryRuleset": true, "RepositoryRulesetBypassActor": true,
-	"RepositoryRuleConditions": true, "RefUpdateRule": true,
-	"BranchProtectionRuleConflict": true, "PushAllowance": true, "ReviewDismissalAllowance": true,
-	"BypassPullRequestAllowance": true, "BypassForcePushAllowance": true,
-	"DeploymentProtectionRule": true, "DeployKey": true,
-	"RepositoryVulnerabilityAlert": true,
-}
-
-// deniedFields are fields agents can't read even in an allowed repo.
-var deniedFields = map[string]bool{
-	// A temporary credential for cloning the private repo.
-	"Repository.tempCloneToken": true,
-	// Settings, which the README says agents can't read.
-	"Repository.deployKeys":            true,
-	"Repository.rulesets":              true,
-	"Repository.ruleset":               true,
-	"Repository.codeowners":            true,
-	"Repository.interactionAbility":    true,
-	"Repository.branchProtectionRules": true,
-	// REST's read floor has properties, and environments' protection
-	// rules are settings. Many types lead to an environment, so the rules
-	// are denied on Environment itself.
-	"Repository.repositoryCustomPropertyValue":  true,
-	"Repository.repositoryCustomPropertyValues": true,
-	"Environment.protectionRules":               true,
-}
-
-// noRenames pins repository(owner, name) to the repo of that name.
-// followRenames defaults to true, so if an allowed repo was renamed or
-// transferred, GitHub would answer for the repo it is now, which the
-// allowlist may not cover.
-func noRenames(f *ast.Field) error {
-	if a := f.Arguments.ForName("followRenames"); a != nil {
-		if a.Value.Kind != ast.BooleanValue || a.Value.Raw != "false" {
-			return errorf("hallpass only allows repository(followRenames: false)")
-		}
-		return nil
-	}
-	f.Arguments = append(f.Arguments, &ast.Argument{Name: "followRenames", Value: &ast.Value{Kind: ast.BooleanValue, Raw: "false"}})
-	return nil
-}
-
-// sameRepo lists edges GitHub guarantees stay inside the parent's repo. A
-// repo-content field missing from here is read with the identity view.
-var sameRepo = map[string]bool{}
-
-func init() {
-	for e := range strings.FieldsSeq(`
-		Repository.pullRequest Repository.pullRequests Repository.issue Repository.issues
-		Repository.issueOrPullRequest Repository.object Repository.ref Repository.refs
-		Repository.defaultBranchRef Repository.labels Repository.label Repository.milestones
-		Repository.milestone Repository.releases Repository.release Repository.latestRelease
-		PullRequest.commits PullRequest.comments PullRequest.reviews PullRequest.latestReviews
-		PullRequest.latestOpinionatedReviews PullRequest.reviewThreads PullRequest.reviewRequests
-		PullRequest.baseRef PullRequest.mergeCommit PullRequest.potentialMergeCommit
-		PullRequest.labels PullRequest.milestone PullRequest.timelineItems PullRequest.projectItems
-		PullRequest.files
-		PullRequestCommit.commit PullRequestCommit.pullRequest
-		PullRequestReview.comments PullRequestReview.commit PullRequestReview.pullRequest
-		PullRequestReviewThread.comments PullRequestReviewThread.pullRequest
-		PullRequestReviewComment.pullRequest PullRequestReviewComment.pullRequestReview
-		PullRequestReviewComment.commit PullRequestReviewComment.originalCommit
-		Issue.comments Issue.labels Issue.milestone Issue.timelineItems Issue.projectItems
-		IssueComment.issue IssueComment.pullRequest
-		Commit.statusCheckRollup Commit.status Commit.checkSuites Commit.parents Commit.history
-		Commit.tree Commit.file
-		StatusCheckRollup.contexts StatusCheckRollup.commit Status.contexts Status.commit
-		StatusContext.commit
-		CheckSuite.checkRuns CheckSuite.commit CheckSuite.workflowRun
-		CheckRun.checkSuite WorkflowRun.checkSuite WorkflowRun.workflow
-		Ref.target Tree.entries TreeEntry.object
-		Label.issues Label.pullRequests Milestone.issues Milestone.pullRequests
-		ProjectV2Item.fieldValueByName ProjectV2Item.fieldValues
-	`) {
-		sameRepo[e] = true
-	}
-}
-
-type bind struct {
-	field    string
-	types    []string
-	authored bool
-}
-
-type mutation struct {
-	op     op.Op
-	fields []string
-	// opFields are input fields that also need an operation of their own.
-	opFields map[string]op.Op
-	// emptyFields are list fields that are no-ops when nil or empty. Only safe
-	// on create mutations: on updates, an empty list clears existing values.
-	emptyFields []string
-	binds       []bind
-	// check refuses an input, or names an operation it also needs.
-	check func(input map[string]any) (op.Op, error)
-}
-
-func isEmptyList(v any) bool {
-	switch s := v.(type) {
-	case nil:
-		return true
-	case []any:
-		return len(s) == 0
-	case []string:
-		return len(s) == 0
-	default:
-		return false
-	}
-}
-
-var (
-	pr       = []string{"PullRequest"}
-	issue    = []string{"Issue"}
-	issueOr  = []string{"Issue", "PullRequest"}
-	repoType = []string{"Repository"}
-
-	assignLabel = map[string]op.Op{"assigneeIds": op.Assign, "labelIds": op.Labels}
-)
-
-func reviewVerdict(input map[string]any) (op.Op, error) {
-	e, ok := input["event"]
-	if !ok {
-		return "", nil
-	}
-	return verdict(e)
-}
-
-// mutations is everything agents may change through GraphQL, each under
-// the operation the config must allow. Anything else, including ref writes,
-// settings, and projects, is refused.
-var mutations = map[string]mutation{
-	"createPullRequest": {
-		op:     op.PRCreate,
-		fields: []string{"repositoryId", "baseRefName", "headRefName", "headRepositoryId", "title", "body", "draft", "maintainerCanModify"},
-		binds:  []bind{{"repositoryId", repoType, false}},
-		check: func(in map[string]any) (op.Op, error) {
-			if h, ok := in["headRepositoryId"]; ok && h != in["repositoryId"] {
-				return "", errorf("agents may only open PRs from a branch in the same repo")
-			}
-			// "owner:branch" names a branch in someone else's fork.
-			if h, _ := in["headRefName"].(string); strings.Contains(h, ":") {
-				return "", errorf("agents may only open PRs from a branch in the same repo")
-			}
-			return "", nil
-		},
-	},
-	"updatePullRequest":             {op: op.PREdit, fields: []string{"pullRequestId", "title", "body", "state", "baseRefName", "maintainerCanModify"}, opFields: assignLabel, binds: []bind{{"pullRequestId", pr, true}}},
-	"closePullRequest":              {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"reopenPullRequest":             {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"markPullRequestReadyForReview": {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"convertPullRequestToDraft":     {op: op.PREdit, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"requestReviews":                {op: op.PRReviewers, fields: []string{"pullRequestId", "userIds", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"requestReviewsByLogin":         {op: op.PRReviewers, fields: []string{"pullRequestId", "userLogins", "union"}, binds: []bind{{"pullRequestId", pr, true}}},
-	"addPullRequestReview":          {op: op.ReviewComment, fields: []string{"pullRequestId", "body", "event", "commitOID", "threads"}, binds: []bind{{"pullRequestId", pr, false}}, check: reviewVerdict},
-	"submitPullRequestReview":       {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "event"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}, check: reviewVerdict},
-	"addPullRequestReviewThread":    {op: op.ReviewComment, fields: []string{"pullRequestId", "pullRequestReviewId", "body", "path", "line", "side", "startLine", "startSide", "subjectType"}, binds: []bind{{"pullRequestId", pr, false}, {"pullRequestReviewId", []string{"PullRequestReview"}, true}}},
-	"addComment":                    {op: op.Comment, fields: []string{"subjectId", "body"}, binds: []bind{{"subjectId", issueOr, false}}},
-	"updateIssueComment":            {op: op.Comment, fields: []string{"id", "body"}, binds: []bind{{"id", []string{"IssueComment"}, true}}},
-	"createIssue": {
-		op:          op.IssueCreate,
-		fields:      []string{"repositoryId", "title", "body"},
-		opFields:    assignLabel,
-		emptyFields: []string{"projectIds", "projectV2Ids", "assigneeIds", "labelIds"},
-		binds:       []bind{{"repositoryId", repoType, false}},
-	},
-	"updateIssue":                    {op: op.IssueEdit, fields: []string{"id", "title", "body", "state"}, opFields: assignLabel, binds: []bind{{"id", issue, true}}},
-	"closeIssue":                     {op: op.IssueEdit, fields: []string{"issueId", "stateReason"}, binds: []bind{{"issueId", issue, true}}},
-	"reopenIssue":                    {op: op.IssueEdit, fields: []string{"issueId"}, binds: []bind{{"issueId", issue, true}}},
-	"replaceActorsForAssignable":     {op: op.Assign, fields: []string{"assignableId", "actorIds", "actorLogins"}, binds: []bind{{"assignableId", issueOr, true}}},
-	"addAssigneesToAssignable":       {op: op.Assign, fields: []string{"assignableId", "assigneeIds"}, binds: []bind{{"assignableId", issueOr, true}}},
-	"removeAssigneesFromAssignable":  {op: op.Assign, fields: []string{"assignableId", "assigneeIds"}, binds: []bind{{"assignableId", issueOr, true}}},
-	"resolveReviewThread":            {op: op.ReviewComment, fields: []string{"threadId"}, binds: []bind{{"threadId", []string{"PullRequestReviewThread"}, false}}},
-	"unresolveReviewThread":          {op: op.ReviewComment, fields: []string{"threadId"}, binds: []bind{{"threadId", []string{"PullRequestReviewThread"}, false}}},
-	"updatePullRequestReviewComment": {op: op.ReviewComment, fields: []string{"pullRequestReviewCommentId", "body"}, binds: []bind{{"pullRequestReviewCommentId", []string{"PullRequestReviewComment"}, true}}},
-
-	"mergePullRequest":            {op: op.PRMerge, fields: []string{"pullRequestId", "commitHeadline", "commitBody", "expectedHeadOid", "mergeMethod", "authorEmail"}, binds: []bind{{"pullRequestId", pr, false}}},
-	"enqueuePullRequest":          {op: op.PRMerge, fields: []string{"pullRequestId", "expectedHeadOid"}, binds: []bind{{"pullRequestId", pr, false}}},
-	"dequeuePullRequest":          {op: op.PRMerge, fields: []string{"id"}, binds: []bind{{"id", pr, false}}},
-	"enablePullRequestAutoMerge":  {op: op.PRMerge, fields: []string{"pullRequestId", "commitHeadline", "commitBody", "expectedHeadOid", "mergeMethod", "authorEmail"}, binds: []bind{{"pullRequestId", pr, false}}},
-	"disablePullRequestAutoMerge": {op: op.PRMerge, fields: []string{"pullRequestId"}, binds: []bind{{"pullRequestId", pr, false}}},
-	"addLabelsToLabelable":        {op: op.Labels, fields: []string{"labelableId", "labelIds"}, binds: []bind{{"labelableId", issueOr, false}}},
-	"removeLabelsFromLabelable":   {op: op.Labels, fields: []string{"labelableId", "labelIds"}, binds: []bind{{"labelableId", issueOr, false}}},
 }
 
 // CheckNode decides a resolved node against its use.
@@ -948,4 +429,38 @@ func CheckNode(use NodeUse, n Node, allowed func(gitref.Repo) (write bool, ops o
 // command that would allow it.
 func CheckOps(need []op.Op, have op.Set, repo gitref.Repo) error {
 	return op.Check(need, have, repo.String())
+}
+
+var contentOnce sync.Once
+var contentTypes []string
+
+// repoContentTypes lists every object type that's in a repo: what a node
+// ID in a read may resolve to. A repository field that takes arguments,
+// like User.repository(name:), looks up any repo, so it doesn't count.
+func repoContentTypes(s *ast.Schema) []string {
+	contentOnce.Do(func() {
+		for name, t := range s.Types {
+			f := t.Fields.ForName("repository")
+			if t.Kind == ast.Object && (name == "Repository" || f != nil && len(f.Arguments) == 0) {
+				contentTypes = append(contentTypes, name)
+			}
+		}
+		slices.Sort(contentTypes)
+	})
+	return contentTypes
+}
+
+// noRenames pins repository(owner, name) to the repo of that name.
+// followRenames defaults to true, so if an allowed repo was renamed or
+// transferred, GitHub would answer for the repo it is now, which the
+// allowlist may not cover.
+func noRenames(f *ast.Field) error {
+	if a := f.Arguments.ForName("followRenames"); a != nil {
+		if a.Value.Kind != ast.BooleanValue || a.Value.Raw != "false" {
+			return errorf("hallpass only allows repository(followRenames: false)")
+		}
+		return nil
+	}
+	f.Arguments = append(f.Arguments, &ast.Argument{Name: "followRenames", Value: &ast.Value{Kind: ast.BooleanValue, Raw: "false"}})
+	return nil
 }

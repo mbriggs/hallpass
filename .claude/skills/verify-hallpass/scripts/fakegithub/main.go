@@ -368,14 +368,27 @@ func runLogs() string {
 	return b.String()
 }
 
+// asked answers the repo hallpass asks each search result for, as GitHub
+// would. A search for leak finds something in a repo it didn't name.
+func asked(q, answer string) string {
+	if !strings.Contains(q, "hallpassRepo") {
+		return answer
+	}
+	repo := "acme/widgets"
+	if strings.Contains(q, "leak") {
+		repo = "acme/secret"
+	}
+	return strings.Replace(answer, `"nodes":[{`, `"nodes":[{"hallpassRepo":{"nameWithOwner":"`+repo+`"},`, 1)
+}
+
 func graphql(reply func(int, string), q string) {
 	switch {
 	case strings.Contains(q, "SearchType_enumValues"):
 		reply(200, `{"data":{"SearchType":{"enumValues":[{"name":"ISSUE"},{"name":"ISSUE_ADVANCED"}]}}}`)
 	case strings.Contains(q, "PullRequestSearch"):
-		reply(200, `{"data":{"search":{"issueCount":1,"nodes":[{"number":7,"title":"fake search pr","state":"MERGED","url":"https://github.com/acme/widgets/pull/7","headRefName":"agent/x","isDraft":false,"createdAt":"2026-01-01T00:00:00Z"}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}`)
+		reply(200, asked(q, `{"data":{"search":{"issueCount":1,"nodes":[{"number":7,"title":"fake search pr","state":"MERGED","url":"https://github.com/acme/widgets/pull/7","headRefName":"agent/x","isDraft":false,"createdAt":"2026-01-01T00:00:00Z"}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}`))
 	case strings.Contains(q, "IssueSearch"):
-		reply(200, `{"data":{"repository":{"hasIssuesEnabled":true},"search":{"issueCount":1,"nodes":[{"number":8,"title":"fake ci failure","url":"https://github.com/acme/widgets/issues/8","state":"OPEN","updatedAt":"2026-01-01T00:00:00Z","labels":{"nodes":[{"id":"L_1","name":"ci-failure","description":"","color":"ff0000"}],"totalCount":1},"stateReason":null}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}`)
+		reply(200, asked(q, `{"data":{"repository":{"hasIssuesEnabled":true},"search":{"issueCount":1,"nodes":[{"number":8,"title":"fake ci failure","url":"https://github.com/acme/widgets/issues/8","state":"OPEN","updatedAt":"2026-01-01T00:00:00Z","labels":{"nodes":[{"id":"L_1","name":"ci-failure","description":"","color":"ff0000"}],"totalCount":1},"stateReason":null}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}`))
 	case strings.Contains(q, "nodes(ids"):
 		reply(200, nodes(q))
 	case strings.Contains(q, "IssueByNumber"):

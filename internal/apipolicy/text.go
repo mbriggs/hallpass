@@ -21,6 +21,8 @@ var chatOps = []*regexp.Regexp{
 	regexp.MustCompile(`^/[A-Za-z][\w-]*([^\w/-]|$)`),
 	regexp.MustCompile(`(?i)^bors\b`),
 	regexp.MustCompile(`(?i)@(mergifyio|mergify|dependabot|renovate|bors|kodiakhq|k8s-ci-robot)\b`),
+	// Coding agents, which start work as the user and may push it.
+	regexp.MustCompile(`(?i)@(claude|codex|copilot|coderabbitai|cursor|cursoragent|devin|devin-ai-integration|gemini-cli|gemini-code-assist|google-labs-jules|jules|openhands|sweep-ai)\b`),
 }
 
 // checkStrings runs CheckText over every string in a decoded JSON value.

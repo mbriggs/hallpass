@@ -33,6 +33,7 @@ const (
 	Assign           Op = "assign"
 	Comment          Op = "comment"
 	ReviewComment    Op = "review.comment"
+	ReviewResolve    Op = "review.resolve"
 	PushDefault      Op = "push.default"
 	ReviewVerdict    Op = "review.verdict"
 	PRMerge          Op = "pr.merge"
@@ -82,6 +83,8 @@ var All = []Info{
 		Warn: "Agents can also force-push it. hallpass can't tell a force push from a fast-forward, so turn on GitHub's branch protection if its history matters."},
 	{Op: ReviewVerdict, Does: "approve PRs or request changes",
 		Warn: "An approval or change request through hallpass counts as yours. GitHub doesn't let you approve your own PRs, so this approves other people's, and a change request can block a PR until you dismiss it."},
+	{Op: ReviewResolve, Does: "resolve or reopen review threads",
+		Warn: "Where a repo requires conversations to be resolved before a merge, agents can clear a reviewer's objection without the reviewer agreeing."},
 	{Op: PRMerge, Does: "merge PRs, add them to the merge queue, or turn auto-merge on or off",
 		Warn: "Agents can merge any PR GitHub lets you merge, including their own, with nobody reviewing it. Auto-merge merges once checks pass."},
 	{Op: Labels, Does: "add or remove labels",

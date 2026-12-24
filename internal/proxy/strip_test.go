@@ -93,10 +93,10 @@ func mustServer(t *testing.T, opts Options) *Server {
 
 // ghClient serves the gh socket in front of api, for the token's user
 // mbriggs, with repo in the allowlist, and returns a client for it.
-func ghClient(t *testing.T, api string, repo config.Repo) *http.Client {
+func ghClient(t *testing.T, api string, repos ...config.Repo) *http.Client {
 	t.Helper()
 	return serveGH(t, "unix", mustServer(t, Options{
-		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}, Repos: []config.Repo{repo}, APIURL: api},
+		Config:    &config.Config{Token: &config.Token{Login: "mbriggs"}, Repos: repos, APIURL: api},
 		Token:     []byte(testToken),
 		Log:       slog.New(slog.DiscardHandler),
 		Permitted: func(p peer.Peer) bool { return p.Known && p.UID == uint32(os.Getuid()) },
