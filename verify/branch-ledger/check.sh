@@ -5,6 +5,8 @@
 #   verify/branch-ledger/check.sh           run the model and the drift check
 #   verify/branch-ledger/check.sh --deep    also run ConcurrentDeep.cfg, about
 #                                           11 minutes more
+#   verify/branch-ledger/check.sh --drift   run only the drift check, as CI
+#                                           does; it needs no Java
 #   verify/branch-ledger/check.sh --resync  record the covered files' hashes
 #                                           (only after you've confirmed the
 #                                           model matches them)
@@ -35,6 +37,24 @@ covered=(
 if [[ "${1:-}" == "--resync" ]]; then
   (cd "$root" && sha256sum "${covered[@]}") > "$here/covered.sha256"
   echo "recorded hashes of ${#covered[@]} covered files in verify/branch-ledger/covered.sha256"
+  exit 0
+fi
+
+# Reports whether covered code changed since the last sync.
+drift_check() {
+  local drift
+  if drift=$(cd "$root" && sha256sum -c --quiet "$here/covered.sha256" 2>&1); then
+    return 0
+  fi
+  echo "STALE covered code changed since the model was last confirmed against it:"
+  echo "$drift" | sed 's/^/      /'
+  echo "      Check the model against the change, then run check.sh --resync."
+  return 1
+}
+
+if [[ "${1:-}" == "--drift" ]]; then
+  drift_check || exit 3
+  echo "ok    covered code hasn't changed since the model was last confirmed"
   exit 0
 fi
 
@@ -101,10 +121,7 @@ for e in "${expect[@]}"; do
   fi
 done
 
-if ! drift=$(cd "$root" && sha256sum -c --quiet "$here/covered.sha256" 2>&1); then
-  echo "STALE covered code changed since the model was last confirmed against it:"
-  echo "$drift" | sed 's/^/      /'
-  echo "      Check the model against the change, then run check.sh --resync."
-  [[ $status -eq 0 ]] && status=3
+if ! drift_check && [[ $status -eq 0 ]]; then
+  status=3
 fi
 exit $status

@@ -5,7 +5,7 @@ VERSION ?= dev
 WORKTREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))bin/worktree
 GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
 
-.PHONY: build test lint fuzz mutate schema install dist
+.PHONY: build test race vuln drift lint fuzz fuzz-targets mutate schema install dist
 
 build:
 	$(GOBUILD) -o bin/hallpass ./cmd/hallpass
@@ -14,6 +14,20 @@ test:
 	go vet ./...
 	GOOS=darwin go vet ./...
 	go test -count=1 ./...
+
+race:
+	go test -race -count=1 ./...
+
+# Fails when the code can reach a known vulnerability, in a dependency or in
+# the Go release go.mod names.
+GOVULNCHECK_VERSION := v1.11.0
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+# Fails when code the branch-ledger model covers changed since the model was
+# last confirmed. It only compares hashes, so it needs no Java.
+drift:
+	verify/branch-ledger/check.sh --drift
 
 # golangci-lint must be built with this module's Go to load its packages, so
 # make builds the pinned version into bin/ rather than using one on PATH.
@@ -44,6 +58,15 @@ fuzz:
 	for t in $(FUZZ_TARGETS); do \
 	  go test -run '^$$' -fuzz "^$${t#*:}$$" -fuzztime $(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
 	done
+
+# Prints FUZZ_TARGETS as a JSON list. The nightly workflow runs one job for
+# each, so adding a target never pushes the others past a time limit. Fails
+# when a fuzz function in the tree isn't listed.
+fuzz-targets:
+	@for f in $$(grep -rhoE '^func Fuzz[A-Za-z0-9_]+' internal | cut -d' ' -f2); do \
+	  case " $(FUZZ_TARGETS) " in *":$$f "*) ;; *) echo "$$f isn't in FUZZ_TARGETS" >&2; exit 1 ;; esac; \
+	done
+	@printf '%s\n' $(FUZZ_TARGETS) | jq -Rnc '[inputs]'
 
 # Mutates PKG's code and runs the whole suite against each mutant, for a
 # manual audit, not CI. .claude/skills/mutation-audit says how to read the

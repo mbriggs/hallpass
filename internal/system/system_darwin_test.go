@@ -3,6 +3,7 @@ package system
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -33,6 +34,13 @@ func TestOnStdioMovesFd2(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFile(t, path+".0", "one\n")
-	// The child's test framework prints PASS on stdout, which moved too.
-	assertFile(t, path, "two\nraw\nPASS\n")
+	// The child's test framework prints PASS on stdout, which moved too, and
+	// a coverage line after it under go test -cover.
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "two\nraw\nPASS\n"; !strings.HasPrefix(string(got), want) {
+		t.Errorf("%s = %q, want it to start with %q", path, got, want)
+	}
 }
