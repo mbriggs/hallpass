@@ -7,15 +7,18 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var store = store
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-        } detail: {
-            detail
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !store.draft.isEmpty { DraftBar(isReviewing: $isReviewing) }
-                }
+        HStack(spacing: 0) {
+            if store.showsSidebar { Sidebar() }
+            VStack(spacing: 0) {
+                // Room for the window's own buttons.
+                if !store.showsSidebar { Color.clear.frame(height: 26) }
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !store.draft.isEmpty { DraftBar(isReviewing: $isReviewing) }
+            }
+            .background { Theme.ground.ignoresSafeArea() }
         }
+        .ignoresSafeArea(edges: .top)
+        .foregroundStyle(Theme.text)
         .sheet(isPresented: $store.isNaming) { NewCollectionSheet() }
         .sheet(isPresented: $isReviewing) { ReviewSheet() }
         .onChange(of: store.draft.isEmpty) { _, empty in
@@ -26,19 +29,7 @@ struct MainView: View {
     @ViewBuilder private var detail: some View {
         if let config = store.config {
             VStack(spacing: 0) {
-                if let error = store.configError {
-                    Banner(text: "This may be out of date. \(error)")
-                }
-                if store.statusError != nil {
-                    Banner(text: "The broker isn't answering, so nothing here is in force until it runs.")
-                } else if store.brokerIsBehind {
-                    Banner(text: "These settings are saved, but the broker still runs the ones before. They apply once it restarts.")
-                }
-                if !store.lostEdits.isEmpty {
-                    Banner(text: "The settings changed elsewhere, so this dropped \(store.lostEdits.formatted()).") {
-                        store.lostEdits = []
-                    }
-                }
+                banners
                 switch store.selection {
                 case .entry(let key):
                     if let repo = config.repo(key) { RepoView(key: key, repo: repo, config: config).id(key) }
@@ -50,86 +41,44 @@ struct MainView: View {
                 }
             }
         } else if let error = store.configError {
-            ContentUnavailableView {
-                Label("Can't read hallpass's settings", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(error)
-            } actions: {
-                Button("Try Again") { Task { await store.reload() } }
+            VStack(spacing: 10) {
+                Text("Can't read hallpass's settings").font(.ui(21, 620, width: 94))
+                Text(error).font(.ui(14)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).textSelection(.enabled)
+                Button("Try again") { Task { await store.reload() } }.buttonStyle(FlatButton()).padding(.top, 6)
             }
+            .frame(maxWidth: 440)
         } else {
-            ProgressView()
+            Text("Reading hallpass's settings…").font(.ui(14)).foregroundStyle(Theme.muted)
+        }
+    }
+
+    @ViewBuilder private var banners: some View {
+        if let error = store.configError { Banner(text: "This may be out of date. \(error)") }
+        if store.statusError != nil {
+            Banner(text: "The broker isn't answering, so nothing here is in force until it runs.", ink: Theme.failed)
+        } else if store.brokerIsBehind {
+            Banner(text: "These settings are saved, but the broker still runs the ones before. They apply once it restarts.")
+        }
+        if !store.lostEdits.isEmpty {
+            Banner(text: "The settings changed elsewhere, so this dropped \(store.lostEdits.formatted()).") { store.lostEdits = [] }
         }
     }
 }
 
-struct Banner: View {
-    var text: String
-    var dismiss: (() -> Void)?
-
-    var body: some View {
-        HStack {
-            Label(text, systemImage: "exclamationmark.triangle")
-            Spacer()
-            if let dismiss { Button("OK", action: dismiss) }
-        }
-        .padding(10)
-        .background(.yellow.opacity(0.15))
-    }
-}
-
-struct Sidebar: View {
+struct DraftBar: View {
     @Environment(Store.self) private var store
-    @State private var search = ""
+    @Binding var isReviewing: Bool
 
     var body: some View {
-        @Bindable var store = store
-        List(selection: $store.selection) {
-            Label("Overview", systemImage: "checkmark.shield").tag(Selection.overview)
-            Section("Collections") {
-                ForEach(store.collections) { c in
-                    Label(c.name, systemImage: "square.stack.3d.up")
-                        .badge(store.config.map { store.draft.uses(of: c.name, in: $0).count } ?? 0)
-                        .tag(Selection.collection(c.name))
-                }
-                Button { store.isNaming = true } label: { Label("New Collection…", systemImage: "plus") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .disabled(store.config == nil)
-            }
-            ForEach(store.config?.policies ?? []) { policy in
-                Section(policy.profile.isEmpty ? "Repositories" : "Profile: \(policy.profile)") {
-                    ForEach(shown(policy), id: \.match) { repo in
-                        RepoRow(repo: repo)
-                            .tag(Selection.entry(EntryKey(profile: policy.profile, match: repo.match)))
-                    }
-                }
-            }
+        HStack(spacing: 18) {
+            Text(store.draft.count == 1 ? "1 change not applied" : "\(store.draft.count) changes not applied").font(.ui(13.5, 540))
+            Spacer()
+            Button("Discard") { store.discard() }.buttonStyle(FlatButton(look: .plain, ink: Theme.muted))
+            Button("Review…") { isReviewing = true }.buttonStyle(FlatButton(look: .solid)).keyboardShortcut(.defaultAction)
         }
-        .searchable(text: $search, placement: .sidebar, prompt: "Find a repository")
-    }
-
-    private func shown(_ policy: Policy) -> [Repo] {
-        policy.repos
-            .filter { search.isEmpty || $0.match.localizedCaseInsensitiveContains(search) }
-            .sorted { $0.match.localizedCaseInsensitiveCompare($1.match) == .orderedAscending }
-    }
-}
-
-struct RepoRow: View {
-    var repo: Repo
-
-    var body: some View {
-        Label {
-            HStack {
-                Text(repo.match).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                if !repo.write { Text("Read only").font(.caption).foregroundStyle(.secondary) }
-            }
-        } icon: {
-            Image(systemName: repo.isWildcard ? "folder" : "book.closed")
-        }
-        .help(repo.isWildcard ? "Every \(repo.match.dropLast(2)) repository without settings of its own" : repo.match)
+        .padding(.leading, Measure.edge).padding(.trailing, 16).padding(.vertical, 11)
+        .background(Theme.side)
+        .overlay(alignment: .top) { Theme.rule.frame(height: 1) }
     }
 }
 
@@ -143,23 +92,19 @@ struct NewCollectionSheet: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                TextField("Name", text: $name, prompt: Text("trusted"))
-                    .onSubmit(create)
-            } header: {
-                Text("New Collection")
-            } footer: {
-                Text(name.isEmpty ? "A collection is a policy you can use on many repositories." : problem ?? " ")
-                    .foregroundStyle(name.isEmpty || problem == nil ? Color.secondary : .red)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New collection").font(.ui(17, 650, width: 96)).accessibilityAddTraits(.isHeader)
+            Field(label: "Name", prompt: "trusted", text: $name, submit: create)
+            Note(name.isEmpty ? "A collection is a policy you can use on many repositories." : problem ?? "Next, choose what it allows and which repositories use it.",
+                 ink: name.isEmpty || problem == nil ? Theme.muted : Theme.failed)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(FlatButton()).keyboardShortcut(.cancelAction)
+                Button("Create", action: create).buttonStyle(FlatButton(look: .solid)).keyboardShortcut(.defaultAction).disabled(problem != nil)
             }
+            .padding(.top, 4)
         }
-        .formStyle(.grouped)
-        .frame(width: 380)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { Button("Create", action: create).disabled(problem != nil) }
-        }
+        .padding(22).frame(width: 400).background(Theme.ground).foregroundStyle(Theme.text)
     }
 
     private func create() {

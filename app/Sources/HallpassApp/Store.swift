@@ -8,6 +8,11 @@ enum Selection: Hashable {
     case collection(String)
 }
 
+extension EntryKey {
+    /// The entry's whole name, for where nothing else says its profile.
+    var words: String { profile.isEmpty ? match : "\(match) in profile \(profile)" }
+}
+
 /// What a draft does, and the command that applies exactly that.
 struct Review {
     var preview: PlanPreview
@@ -28,6 +33,10 @@ final class Store {
     var draft = Draft()
     var selection: Selection? = .overview
     var isNaming = false
+    var search = ""
+    /// Whether the keyboard should move to the search field, until it has.
+    var isFinding = false
+    var showsSidebar = true
 
     private let command: Command
     private var loads = 0
@@ -138,6 +147,37 @@ final class Store {
         } catch {
             throw CommandError(message: "Hallpass couldn't open Terminal. Copy the command and run it yourself, or allow Hallpass in System Settings › Privacy & Security › Automation.")
         }
+    }
+
+    // MARK: Getting around
+
+    /// Whether the overview has a problem to show.
+    var needsAttention: Bool {
+        guard let s = status, statusError == nil else { return statusError != nil }
+        return ([s.token, s.ssh, s.signing].compactMap { $0?.problem ?? $0?.checkError } + (s.aws ?? []).compactMap { $0.problem ?? $0.checkError }).isEmpty == false
+    }
+
+    /// Every page, in the sidebar's order.
+    private var pages: [Selection] {
+        [.overview] + collections.map { .collection($0.name) } + (config?.policies ?? []).flatMap { p in
+            p.owners(matching: search).flatMap(\.repos).map { .entry(EntryKey(profile: p.profile, match: $0.match)) }
+        }
+    }
+
+    func move(by step: Int) {
+        let pages = pages
+        guard let now = pages.firstIndex(of: selection ?? .overview) else { selection = pages.first; return }
+        selection = pages[min(max(now + step, 0), pages.count - 1)]
+    }
+
+    func find() {
+        showsSidebar = true
+        isFinding = true
+    }
+
+    func selectFirstFound() {
+        guard !search.isEmpty else { return }
+        if let first = pages.first(where: { if case .entry = $0 { true } else { false } }) { selection = first }
     }
 
     // MARK: Edits
