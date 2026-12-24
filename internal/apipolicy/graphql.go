@@ -2,6 +2,7 @@ package apipolicy
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -348,13 +349,13 @@ func (w *walker) selections(f *ast.Field, v view, depth int) error {
 			return errorf("unknown type for %s", c.Name)
 		}
 		owner := c.ObjectDefinition.Name
-		if deniedFields[owner+"."+c.Name] {
-			return errorf("hallpass doesn't let agents read %s.%s", owner, c.Name)
+		if harm := deniedFields[owner+"."+c.Name]; harm != "" {
+			return errorf("hallpass doesn't let agents read %s.%s: %s", owner, c.Name, harm)
 		}
 		// The owner is checked as well as the field's type, since a
 		// fragment on a node names a type without a field leading to it.
-		if t := unwrap(w.schema, child).Name; settingsTypes[owner] || settingsTypes[t] {
-			return errorf("hallpass doesn't let agents read %s.%s: it shows the repo's settings or security findings", owner, c.Name)
+		if harm := cmp.Or(closedTypes[owner], closedTypes[unwrap(w.schema, child).Name]); harm != "" {
+			return errorf("hallpass doesn't let agents read %s.%s: %s", owner, c.Name, harm)
 		}
 		if c.Name == "diffHunk" || filesTypes[owner] || filesTypes[unwrap(w.schema, child).Name] {
 			w.g.files = true

@@ -10,7 +10,8 @@ import (
 func TestCheckRead(t *testing.T) {
 	for _, ok := range []string{"deployments", "deployments/#/statuses", "pages", "environments", "deployments/**", "traffic/views",
 		// Refused by default, and config may open them.
-		"actions/variables", "actions/variables/*", "rulesets", "rulesets/#", "rules/branches/*",
+		"actions/variables", "actions/variables/*", "environments/*/variables", "autolinks", "keys", "properties/values",
+		"actions/runners", "actions/permissions",
 		// A branch, without its protection.
 		"branches/*",
 	} {
@@ -24,7 +25,7 @@ func TestCheckRead(t *testing.T) {
 		"secrets", "actions/secrets", "actions/secrets/*", "actions/*", "actions/**",
 		"environments/*/secrets", "environments/**", "environments/*/*", "hooks/#",
 		// * matches numbers too, so # reaches the floor's * segments.
-		"environments/#/secrets", "environments/#/variables",
+		"environments/#/secrets", "invitations", "codespaces/secrets",
 		"branches/*/protection", "branches/**", "branches/*/*", "branches/main/protection/required_status_checks/**",
 	} {
 		if err := CheckRead(bad); err == nil {
@@ -55,16 +56,20 @@ func TestBranchProtectionIsFloored(t *testing.T) {
 		"branches/agent/x/protection":             false,
 		"branches/main/protection/enforce_admins": false,
 		"actions/variables":                       false, // refused by default
-		"rulesets":                                false, // refused by default
+		"rulesets":                                true,
+		"rules/branches/feature/x":                true,
+		"codeowners/errors":                       true,
+		"interaction-limits":                      true,
+		"keys":                                    false, // refused by default
 	} {
 		r, err := ClassifyREST("GET", "/repos/acme/widgets/"+path, nil, nil)
 		if ok != withToken(r, err) {
 			t.Errorf("GET %s: err = %v", path, err)
 		}
 	}
-	// Variables and rulesets open with a grant; protection doesn't.
-	g := grants(nil, ReadLayer{From: "global", Allow: []string{"actions/variables", "rulesets", "branches/**"}})
-	for path, ok := range map[string]bool{"actions/variables": true, "rulesets": true, "branches/main/protection": false} {
+	// Variables and deploy keys open with a grant; protection doesn't.
+	g := grants(nil, ReadLayer{From: "global", Allow: []string{"actions/variables", "keys", "branches/**"}})
+	for path, ok := range map[string]bool{"actions/variables": true, "keys": true, "branches/main/protection": false} {
 		_, err := ClassifyREST("GET", "/repos/acme/widgets/"+path, nil, g)
 		if ok != (err == nil) {
 			t.Errorf("granted GET %s: err = %v", path, err)
@@ -83,7 +88,7 @@ func TestCheckField(t *testing.T) {
 		// Settings and security findings, which no policy opens.
 		"BranchProtectionRule.pattern", "BranchProtectionRule.requiredApprovingReviewCount",
 		"RepositoryVulnerabilityAlert.vulnerableManifestPath", "RepositoryVulnerabilityAlert.dismissReason",
-		"RepositoryRuleset.name", "RefUpdateRule.pattern", "DeployKey.title",
+		"DeployKey.title",
 		"Repository.issues", // a hop to other objects
 		"Repository.defaultBranchRef",
 		"Repository.nope", "Nope.id", "Repository", "",

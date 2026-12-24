@@ -51,50 +51,60 @@ type Info struct {
 	On bool
 	// Does completes "agents may not ...", as in "agents may not merge PRs".
 	Does string
-	// Warn, when set, is what the user should know before allowing it.
-	Warn string
+	// Harm is what an agent working against the user could do with it. An
+	// operation that could do none doesn't belong here: it needs no switch.
+	Harm string
 }
 
 // All lists every operation, the ones on by default first.
 var All = []Info{
-	{Op: PRCreate, On: true, Does: "open PRs"},
-	{Op: PREdit, On: true, Does: "edit, close, reopen, or change the draft state of your PRs"},
-	{Op: PRReviewers, On: true, Does: "request reviews on your PRs"},
-	{Op: IssueEdit, On: true, Does: "edit, close, or reopen your issues"},
-	{Op: Comment, On: true, Does: "comment on PRs and issues, or edit your comments"},
-	{Op: ReviewComment, On: true, Does: "leave comment-only reviews and review comments"},
+	{Op: PRCreate, On: true, Does: "open PRs",
+		Harm: "PRs show as yours, and in a public repo anyone can read them. Opening one can start workflows."},
+	{Op: PREdit, On: true, Does: "edit, close, reopen, or change the draft state of your PRs",
+		Harm: "Agents can close your PRs or rewrite what they say."},
+	{Op: PRReviewers, On: true, Does: "request reviews on your PRs",
+		Harm: "GitHub notifies each person asked."},
+	{Op: IssueEdit, On: true, Does: "edit, close, or reopen your issues",
+		Harm: "Agents can close your issues or rewrite what they say."},
+	{Op: Comment, On: true, Does: "comment on PRs and issues, or edit your comments",
+		Harm: "Comments show as yours and notify everyone on the thread."},
+	{Op: ReviewComment, On: true, Does: "leave comment-only reviews and review comments",
+		Harm: "Reviews show as yours and notify the PR's author."},
 	// Anonymous reads go without the token, and git fetches without the
 	// SSH key, so GitHub shows them only what anyone on the network could
 	// fetch.
-	{Op: Anonymous, On: true, Does: "read and git fetch, without a credential, what the allowlist and read tables don't cover"},
+	{Op: Anonymous, On: true, Does: "read and git fetch, without a credential, what the allowlist and read tables don't cover",
+		Harm: "Without a token it shows nothing private. It matters only where agents reach the network through hallpass alone, since then it's a way out."},
 
-	{Op: PushMine, Does: "extend branches of your open PRs in this repo", Warn: "A collaborator may also have committed to your PR."},
-	{Op: PushAny, Does: "extend any unprotected non-default branch", Warn: "Includes other people's branches, even without a PR."},
-	{Op: PushRewrite, Does: "rewrite branches shared by push.mine or push.any", Warn: "A rewrite can discard commits."},
-	{Op: PushDelete, Does: "delete branches shared by push.mine or push.any", Warn: "A deletion can discard work."},
-	{Op: LabelCreate, Does: "create labels"},
-	{Op: Milestones, Does: "create, edit or close milestones"},
-	{Op: IssueOthers, Does: "edit and close other people's issues", Warn: "Requires issue.edit and does not cover PRs or comments."},
+	{Op: PushMine, Does: "extend branches of your open PRs in this repo", Harm: "Agents can add commits to work you or a collaborator pushed, which can start the PR's workflows."},
+	{Op: PushAny, Does: "extend any unprotected non-default branch", Harm: "Agents can add commits to anyone's branch, even one without a PR, which can start workflows."},
+	{Op: PushRewrite, Does: "rewrite branches shared by push.mine or push.any", Harm: "A rewrite can discard commits."},
+	{Op: PushDelete, Does: "delete branches shared by push.mine or push.any", Harm: "A deletion can discard work."},
+	{Op: Milestones, Does: "create, edit or close milestones",
+		Harm: "Agents can close or retitle milestones other people plan by."},
+	{Op: LabelCreate, Does: "create labels",
+		Harm: "Creating a label can start a workflow, and anyone who can see the repo can read its name. Applying one needs labels."},
+	{Op: IssueOthers, Does: "edit and close other people's issues", Harm: "Agents can close or rewrite issues other people opened. It needs issue.edit too, and doesn't cover PRs or comments."},
 	{Op: IssueCreate, Does: "open issues",
-		Warn: "Issues show as yours, and in a public repo anyone can read them."},
+		Harm: "Issues show as yours, and in a public repo anyone can read them."},
 	{Op: Assign, Does: "assign people to your PRs and issues",
-		Warn: "GitHub notifies each person assigned."},
+		Harm: "GitHub notifies each person assigned."},
 	{Op: PushDefault, Does: "push the default branch",
-		Warn: "Agents can also force-push it. hallpass can't tell a force push from a fast-forward, so turn on GitHub's branch protection if its history matters."},
+		Harm: "Agents can also force-push it. hallpass can't tell a force push from a fast-forward, so turn on GitHub's branch protection if its history matters."},
 	{Op: ReviewVerdict, Does: "approve PRs or request changes",
-		Warn: "An approval or change request through hallpass counts as yours. GitHub doesn't let you approve your own PRs, so this approves other people's, and a change request can block a PR until you dismiss it."},
+		Harm: "An approval or change request through hallpass counts as yours. GitHub doesn't let you approve your own PRs, so this approves other people's, and a change request can block a PR until you dismiss it."},
 	{Op: ReviewResolve, Does: "resolve or reopen review threads",
-		Warn: "Where a repo requires conversations to be resolved before a merge, agents can clear a reviewer's objection without the reviewer agreeing."},
+		Harm: "Where a repo requires conversations to be resolved before a merge, agents can clear a reviewer's objection without the reviewer agreeing."},
 	{Op: PRMerge, Does: "merge PRs, add them to the merge queue, or turn auto-merge on or off",
-		Warn: "Agents can merge any PR GitHub lets you merge, including their own, with nobody reviewing it. Auto-merge merges once checks pass."},
+		Harm: "Agents can merge any PR GitHub lets you merge, including their own, with nobody reviewing it. Auto-merge merges once checks pass."},
 	{Op: Labels, Does: "add or remove labels",
-		Warn: "Some repos treat labels like automerge or safe-to-test as approvals."},
+		Harm: "Some repos treat labels like automerge or safe-to-test as approvals."},
 	{Op: WorkflowRerun, Does: "rerun workflow runs and jobs",
-		Warn: "A rerun gets the same secrets the run had."},
+		Harm: "A rerun gets the same secrets the run had."},
 	{Op: WorkflowDispatch, Does: "dispatch workflows",
-		Warn: "Agents choose the ref and inputs. A dispatched workflow, often a deploy, runs that ref's code with the workflow's secrets."},
+		Harm: "Agents choose the ref and inputs. A dispatched workflow, often a deploy, runs that ref's code with the workflow's secrets."},
 	{Op: StatusWrite, Does: "set commit statuses",
-		Warn: "Agents can report any status context as passing, including one branch protection requires, so a PR can look green and become mergeable without the real check having run."},
+		Harm: "Agents can report any status context as passing, including one branch protection requires, so a PR can look green and become mergeable without the real check having run."},
 }
 
 // Lookup finds an operation by name.

@@ -33,9 +33,9 @@ func TestTablesMatchSchema(t *testing.T) {
 			t.Errorf("deniedFields names %s, which the schema lacks", e)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(settingsTypes)) {
+	for _, name := range slices.Sorted(maps.Keys(closedTypes)) {
 		if d := s.Types[name]; d == nil || d.Kind != ast.Object {
-			t.Errorf("settingsTypes names %s, which isn't an object type in the schema", name)
+			t.Errorf("closedTypes names %s, which isn't an object type in the schema", name)
 		}
 	}
 	for name, m := range mutations {

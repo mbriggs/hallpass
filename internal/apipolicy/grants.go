@@ -1,6 +1,7 @@
 package apipolicy
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -74,29 +75,45 @@ func anyMatch(rest []string, pats []string) bool {
 // are lowercase.
 var literal = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
 
+// What a route or field that no policy opens would give an agent working
+// against the user. A block with none of these harms belongs in reads, or off
+// by default where the user can open it.
+const (
+	harmSecrets  = "it names the repo's secrets, which tells an attacker what a workflow could steal"
+	harmFindings = "it shows security holes that may not be fixed yet"
+	harmHooks    = "webhook URLs often carry a password of their own"
+	harmPeople   = "it shows people's email addresses"
+	harmBypass   = "it shows who can get around the repo's protection, and so whose account to go after"
+	harmLogin    = "it holds a credential"
+)
+
 // readFloor lists the routes under /repos/{owner}/{repo} that no config
-// opens: secrets and their names, settings, keys, hooks, and security
-// findings. Each covers its path and everything under it. Actions
-// variables and rulesets aren't here: they're refused by default, and
-// config may open them.
-var readFloor = []string{
-	"secrets", "actions/secrets", "actions/permissions",
-	"actions/runners", "actions/oidc", "actions/organization-secrets",
-	"environments/*/secrets", "environments/*/variables",
-	"dependabot", "codespaces", "hooks", "keys", "invitations",
-	"secret-scanning", "code-scanning", "vulnerability-alerts", "private-vulnerability-reporting",
-	"security-advisories", "interaction-limits", "autolinks", "properties",
+// opens, and the harm in each. Each covers its path and everything under it.
+// Other settings, like Actions variables, autolinks, and deploy keys' public
+// halves, are refused by default, and config may open them.
+var readFloor = map[string]string{
+	"secrets": harmSecrets, "actions/secrets": harmSecrets, "actions/organization-secrets": harmSecrets,
+	"environments/*/secrets": harmSecrets, "codespaces": harmSecrets, "actions/oidc": harmSecrets,
+	"dependabot": harmFindings, "secret-scanning": harmFindings, "code-scanning": harmFindings,
+	"private-vulnerability-reporting": harmFindings,
+	"security-advisories":             harmFindings,
+	"hooks":                           harmHooks,
+	"invitations":                     harmPeople,
 }
 
-// floored reports whether a request path falls under the read floor.
-func floored(rest []string) bool {
-	for _, f := range readFloor {
+// floored returns the harm in a request path under the read floor, or "" for
+// one that isn't.
+func floored(rest []string) string {
+	for f, harm := range readFloor {
 		p := strings.Split(f, "/")
 		if len(rest) >= len(p) && match(rest[:len(p)], f) {
-			return true
+			return harm
 		}
 	}
-	return branchProtection(rest)
+	if branchProtection(rest) {
+		return harmBypass
+	}
+	return ""
 }
 
 // Only the two operational summaries, never administration or subroutes.
@@ -125,7 +142,7 @@ func overlapsFloor(pat string) bool {
 	if tail {
 		ps = ps[:len(ps)-1]
 	}
-	for _, f := range readFloor {
+	for f := range readFloor {
 		fs := strings.Split(f, "/")
 		// Without **, the pattern matches paths of exactly its length, so
 		// it reaches under f only when it's at least as long.
@@ -189,7 +206,7 @@ func CheckRead(pat string) error {
 		}
 	}
 	if overlapsFloor(pat) {
-		return errorf("read:%s reaches secrets, settings, keys, hooks, or security findings, which no policy allows", pat)
+		return errorf("read:%s reaches secrets, hooks, security findings, or who can bypass protection, which no policy allows", pat)
 	}
 	return nil
 }
@@ -201,8 +218,12 @@ func CheckField(key string) error {
 	if !ok {
 		return errorf("field:%s: want Type.field, like Repository.hasProjectsEnabled", key)
 	}
-	if deniedFields[key] || settingsTypes[typ] || typ == "BranchProtectionRule" {
-		return errorf("field:%s is never readable through hallpass", key)
+	harm := cmp.Or(deniedFields[key], closedTypes[typ])
+	if typ == "BranchProtectionRule" {
+		harm = harmBypass
+	}
+	if harm != "" {
+		return errorf("field:%s is never readable through hallpass: %s", key, harm)
 	}
 	s, err := Schema()
 	if err != nil {

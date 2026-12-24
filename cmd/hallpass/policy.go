@@ -99,8 +99,8 @@ func policyEdit(verb string, args []string) error {
 		case "allow":
 			fmt.Fprintf(os.Stderr, "Agents may now %s in %s.\n", does, where)
 			if o, ok := g.Op(); ok {
-				if info, _ := op.Lookup(string(o)); info.Warn != "" {
-					fmt.Fprintln(os.Stderr, "  "+info.Warn)
+				if info, _ := op.Lookup(string(o)); info.Harm != "" {
+					fmt.Fprintln(os.Stderr, "  "+info.Harm)
 				}
 			}
 		case "deny":
